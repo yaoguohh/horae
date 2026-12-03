@@ -19,7 +19,7 @@ deploy/com.user.horae.plist   单 LaunchAgent 模板
 
 ## 验证
 
-- 开发门禁：`make check`（= `go vet` + `golangci-lint run` + `go test`）。**提交 / 合并前必过。**
+- 开发门禁：`make check`（= `go vet` + `golangci-lint run` + `go test` + 菜单栏 app 的 `swift test`）。**提交 / 合并前必过。**
 - 格式化：`make fmt`（gofumpt + goimports）。
 - 单包快测：`go test ./internal/<pkg>/ -v`。
 

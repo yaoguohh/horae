@@ -15,6 +15,12 @@ let package = Package(
             name: "Horae",
             dependencies: [.product(name: "Sparkle", package: "Sparkle")],
             path: "Sources/Horae"
-        )
+        ),
+        // 纯逻辑单测（Board、Format、Cadence、Engine 的结果判定等），用固定 now，不起真实引擎。
+        .testTarget(
+            name: "HoraeTests",
+            dependencies: ["Horae"],
+            path: "Tests/HoraeTests"
+        ),
     ]
 )

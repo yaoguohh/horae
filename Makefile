@@ -9,7 +9,7 @@ APP_BUNDLE := $(APP_DIR)/build.noindex/Horae.app
 APP_DEST := $(HOME)/Applications/Horae.app
 DMG := dist/Horae.dmg
 
-.PHONY: build test vet fmt lint check install uninstall app app-icon install-app uninstall-app dmg release publish
+.PHONY: build test app-test vet fmt lint check install uninstall app app-icon install-app uninstall-app dmg release publish
 
 build:
 	go build -o horae .
@@ -26,8 +26,12 @@ fmt:
 lint:
 	golangci-lint run ./...
 
-# Quality gate before commit / merge: static checks (incl. format) + tests.
-check: vet lint test
+# Menu bar app unit tests (pure logic: Board, Engine result handling, ...).
+app-test:
+	cd $(APP_DIR) && swift test
+
+# Quality gate before commit / merge: static checks (incl. format) + engine and app tests.
+check: vet lint test app-test
 
 install: build
 	mkdir -p $(HOME)/.local/bin
