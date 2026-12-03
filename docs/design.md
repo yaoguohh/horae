@@ -216,6 +216,7 @@ CLI 用 stdlib `flag` + 手写子命令分发（仅 run/status 两个子命令�
 - `--only`/`--skip` 传入 recipe 中不存在的 step id → 报错并 `exit 2`（防拼写错被静默吞成空跑 + `exit 0`）。
 - `enabled=false` 的 step 即便被 `--only` 点名也**不执行**（禁用优先于点名，`enabled=false` 表示永不跑）；提示会说明"--only 命中但已禁用"，避免"--only 了却没反应"的困惑。
 - 撞单实例锁（上一轮还在跑）→ `exit 0` + 提示，不计为失败 run。
+- `recipes.toml` 不存在等同没有来源的空 recipe：`status`、`config list` 正常返回 0 个来源，`config add` 新建文件。解析错误带行列号（“第 N 行第 M 列”），菜单栏 app 原样显示。
 
 ---
 

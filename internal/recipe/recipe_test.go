@@ -3,6 +3,7 @@ package recipe
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,6 +57,35 @@ func TestLoad(t *testing.T) {
 	}
 	if rec.Steps[1].DisplayName() != "npm" {
 		t.Errorf("npm DisplayName = %q, want npm", rec.Steps[1].DisplayName())
+	}
+}
+
+func TestLoadMissingFileIsEmptyRecipe(t *testing.T) {
+	rec, err := Load(filepath.Join(t.TempDir(), "absent", "recipes.toml"))
+	if err != nil {
+		t.Fatalf("missing recipe should load as empty, got %v", err)
+	}
+	if len(rec.Steps) != 0 {
+		t.Errorf("steps = %d, want 0", len(rec.Steps))
+	}
+}
+
+func TestLoadParseErrorNamesLineAndColumn(t *testing.T) {
+	cases := []struct {
+		name, src, want string
+	}{
+		{"语法错误", "[[step]]\nid = \"a\"\ncadence \"3h\"\n", "第 3 行第 9 列"},
+		{"非法时长", "[[step]]\nid = \"a\"\ncadence = \"3hr\"\nshell = \"x\"\n", "第 3 行第 11 列"},
+	}
+	for _, c := range cases {
+		path := filepath.Join(t.TempDir(), "recipes.toml")
+		if err := os.WriteFile(path, []byte(c.src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(path)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: error = %v, want it to contain %q", c.name, err, c.want)
+		}
 	}
 }
 

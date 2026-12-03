@@ -35,7 +35,7 @@ install: build
 	sed 's|__HOME__|$(HOME)|g' deploy/com.user.horae.plist > $(PLIST)
 	launchctl bootout gui/$(UID)/com.user.horae 2>/dev/null || true
 	launchctl bootstrap gui/$(UID) $(PLIST)
-	@echo "Installed horae + LaunchAgent. Ensure ~/.config/horae/recipes.toml exists (see recipes.toml.example)."
+	@echo "Installed horae + LaunchAgent. Add sources from the menu bar app, or write ~/.config/horae/recipes.toml (see recipes.toml.example)."
 
 uninstall:
 	launchctl bootout gui/$(UID)/com.user.horae 2>/dev/null || true

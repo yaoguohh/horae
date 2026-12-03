@@ -1,7 +1,9 @@
 package recipe
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 
@@ -49,13 +51,24 @@ func (s Step) CommandPreview() string {
 	return strings.Join(s.Command, " ")
 }
 
+// Load 读取 recipe。文件不存在等同于没有来源的空 recipe（与 state.Load 一致）：
+// 刚装好、还没添加来源时，status 与 config 照常工作，config add 会新建文件。
+// 解析错误带行列号，菜单栏 app 原样显示给用户去改。
 func Load(path string) (Recipe, error) {
 	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Recipe{}, nil
+	}
 	if err != nil {
 		return Recipe{}, fmt.Errorf("read recipe: %w", err)
 	}
 	var rec Recipe
 	if err := toml.Unmarshal(data, &rec); err != nil {
+		var de *toml.DecodeError
+		if errors.As(err, &de) {
+			row, col := de.Position()
+			return Recipe{}, fmt.Errorf("parse recipe: 第 %d 行第 %d 列: %w", row, col, err)
+		}
 		return Recipe{}, fmt.Errorf("parse recipe: %w", err)
 	}
 	if err := rec.validate(); err != nil {
