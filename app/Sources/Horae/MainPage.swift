@@ -1,6 +1,8 @@
+import AppKit
 import SwiftUI
 
 /// 主弹窗：头部一句总述，来源表（图标、名称、上次、下次最早），底栏是暂停或恢复、日志、设置。
+/// 引擎没读出来源或还没有来源时，不画表头和来源表，头部按钮换成能解决它的那一步。
 struct MainPage: View {
     @EnvironmentObject var store: Store
     let navigate: (Page) -> Void
@@ -20,15 +22,22 @@ struct MainPage: View {
     private func page(_ board: Board) -> some View {
         VStack(spacing: 0) {
             header(board)
-            columns
-            FittedScroll(maxHeight: Theme.Metric.listMaxHeight) {
-                VStack(spacing: 0) {
-                    ForEach(board.sources) { source in
-                        SourceRow(board: board, source: source, liveOpen: $liveOpen, navigate: navigate)
+            switch board.content {
+            case .table:
+                columns
+                FittedScroll(maxHeight: Theme.Metric.listMaxHeight) {
+                    VStack(spacing: 0) {
+                        ForEach(board.sources) { source in
+                            SourceRow(board: board, source: source, liveOpen: $liveOpen, navigate: navigate)
+                        }
                     }
+                    .padding(.vertical, Theme.Space.listVertical)
+                    .padding(.horizontal, Theme.Space.listInset)
                 }
-                .padding(.vertical, Theme.Space.listVertical)
-                .padding(.horizontal, Theme.Space.listInset)
+            case let .unreadable(message), let .unusable(message):
+                EngineMessage(text: message)
+            case .loading, .missing, .empty:
+                EmptyView()
             }
             MainFooter(board: board, navigate: navigate)
         }
@@ -42,21 +51,50 @@ struct MainPage: View {
                 Text(verdict.title)
                     .font(Theme.Typeface.title)
                     .foregroundStyle(Theme.Palette.ink)
-                Text(verdict.subtitle)
-                    .font(Theme.Typeface.caption)
-                    .foregroundStyle(Theme.Palette.dim)
-                    .monospacedDigit()
+                // 读取中没有补充，标题与标志居中对齐。
+                if !verdict.subtitle.isEmpty {
+                    Text(verdict.subtitle)
+                        .font(Theme.Typeface.caption)
+                        .foregroundStyle(Theme.Palette.dim)
+                        .monospacedDigit()
+                }
             }
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
             .help("\(verdict.title)\n\(verdict.subtitle)")
-            Button("全部更新") { store.runAll() }
-                .buttonStyle(ControlButtonStyle())
+            if let action = board.headerAction {
+                // 提示挂在外层：置灰的按钮自己不响应悬停。
+                HStack(spacing: 0) {
+                    Button(action.title) { perform(action) }
+                        .buttonStyle(ControlButtonStyle())
+                        .disabled(!action.enabled)
+                }
+                .help(waitingHelp(action))
+            }
         }
         .padding(.top, Theme.Space.headerTop)
         .padding(.bottom, Theme.Space.headerBottom)
         .padding(.horizontal, Theme.Space.edge)
+    }
+
+    private func perform(_ action: Board.HeaderAction) {
+        switch action {
+        case .installGuide: NSWorkspace.shared.open(Engine.installGuideURL)
+        case .openRecipe: NSWorkspace.shared.open(Engine.recipeURL)
+        case .addSource: navigate(.sources(focus: nil))
+        case .runAll: store.runAll()
+        case let .retry(ids, _): store.retry(ids)
+        }
+    }
+
+    /// 按钮置灰时说明在等什么。
+    private func waitingHelp(_ action: Board.HeaderAction) -> String {
+        switch action {
+        case .runAll(enabled: false): "这一轮结束后再更新"
+        case let .retry(ids, _) where ids.isEmpty: "已在排队"
+        default: ""
+        }
     }
 
     /// 表头与行共用同一组列宽。
@@ -79,6 +117,29 @@ struct MainPage: View {
     }
 }
 
+/// 引擎读不出来源或无法使用时的原因：等宽、可选中，和运行日志里展开的失败输出同一种底，左缘对齐头部文字。
+private struct EngineMessage: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(Theme.Typeface.mono)
+            .lineSpacing(Theme.Typeface.monoLineSpacing)
+            .foregroundStyle(Theme.Palette.ink)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, Theme.Space.detailPadV)
+            .padding(.horizontal, Theme.Space.detailPadH)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.Radius.detail, style: .continuous).fill(Theme.Palette.badTint)
+            )
+            .padding(.leading, Theme.Space.edge + Theme.Metric.tile + Theme.Space.column)
+            .padding(.trailing, Theme.Space.edge)
+            .padding(.bottom, Theme.Space.detailBottom)
+    }
+}
+
 // MARK: - 来源行
 
 /// 一个来源一行。成功、尚未运行、停用的行右侧是两列时间；进行中、排队、未成功的行右侧是带图形的状态，
@@ -96,7 +157,9 @@ private struct SourceRow: View {
     private var menuOwner: String { "row:\(source.id)" }
     /// 进行中与排队没有行内操作：引擎不能取消命令，重复点更新也只会再排一次。
     private var hasActions: Bool { kind != .running && kind != .queued }
-    private var twoLine: Bool { kind == .running || kind == .unsuccessful }
+    /// 上一次在这一行点更新、重试、启用、停用没做成的原因；再点一次时清掉。
+    private var problem: String? { hasActions ? board.problem(.source(source.id)) : nil }
+    private var twoLine: Bool { kind == .running || kind == .unsuccessful || problem != nil }
 
     var body: some View {
         // “更多”菜单开着时，这一行保持悬停的样子。
@@ -196,6 +259,20 @@ private struct SourceRow: View {
     // MARK: 第二行
 
     @ViewBuilder private var detail: some View {
+        if let problem {
+            Text(problem)
+                .font(Theme.Typeface.caption)
+                .foregroundStyle(Theme.Palette.dim)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(problem)
+        } else {
+            statusDetail
+        }
+    }
+
+    @ViewBuilder private var statusDetail: some View {
         switch kind {
         case .running:
             let lines = board.running?.lastLines ?? []
@@ -225,9 +302,10 @@ private struct SourceRow: View {
     private var actions: some View {
         HStack(spacing: Theme.Space.actionsGap) {
             if kind == .disabled {
-                Button("启用") { store.setEnabled(source.id, true) }
+                Button("启用") { store.setEnabled(source.id, true, from: .source(source.id)) }
             } else {
-                Button(kind == .unsuccessful ? "重试" : "更新") { store.run(source.id) }
+                let action = kind == .unsuccessful ? "重试" : "更新"
+                Button(action) { store.run(source.id, action: action) }
                 FlyoutButton(owner: menuOwner, items: menuItems) {
                     Icon.more.view(size: Theme.Metric.buttonIcon)
                 }
@@ -244,7 +322,7 @@ private struct SourceRow: View {
         return [
             FlyoutItem(title: "查看日志") { navigate(.log(focus: entry)) },
             FlyoutItem(title: "修改周期") { navigate(.sources(focus: id)) },
-            FlyoutItem(title: "停用") { store.setEnabled(id, false) },
+            FlyoutItem(title: "停用") { store.setEnabled(id, false, from: .source(id)) },
         ]
     }
 }
@@ -282,7 +360,10 @@ private struct MainFooter: View {
 
     var body: some View {
         ToolbarFooter {
-            if board.paused {
+            // 没有来源表时暂停无从谈起，底栏只留日志与设置。
+            if board.content != .table {
+                EmptyView()
+            } else if board.paused {
                 Button { store.resume() } label: {
                     ToolbarLabel(icon: .play, text: "恢复自动更新", iconColor: Theme.Palette.accent)
                 }

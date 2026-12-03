@@ -8,8 +8,6 @@ struct SourcesPage: View {
     /// 从来源表的“修改周期…”进来时，滚到并标出的来源。
     let focus: String?
     let navigate: (Page) -> Void
-    /// 已点过“添加”、配方还没重读完的预设，避免重复点击。
-    @State private var adding: Set<String> = []
     /// 正在确认移除的来源。
     @State private var confirming: String?
 
@@ -29,10 +27,11 @@ struct SourcesPage: View {
                         }
                         SectionLabel(text: presets.isEmpty ? "预设都已添加" : "可添加")
                         ForEach(presets) { preset in
-                            PresetRow(preset: preset, adding: adding.contains(preset.id)) {
-                                adding.insert(preset.id)
-                                store.add(preset)
-                            }
+                            PresetRow(
+                                preset: preset,
+                                adding: store.busy.contains(.preset(preset.id)),
+                                problem: board.problem(.preset(preset.id))
+                            ) { store.add(preset) }
                         }
                     }
                     .padding(.top, Theme.Space.scrollTop)
@@ -83,10 +82,7 @@ private struct ManagedRow: View {
                     .font(Theme.Typeface.body)
                     .foregroundStyle(source.enabled ? Theme.Palette.ink : Theme.Palette.dim)
                     .help(source.label)
-                Text(removing ? "命令和周期会从 recipes.toml 里一起删掉" : command)
-                    .font(removing ? Theme.Typeface.caption : Theme.Typeface.mono)
-                    .foregroundStyle(Theme.Palette.dim)
-                    .help(removing ? "" : command)
+                secondLine(removing: removing)
             }
             .lineLimit(1)
             .truncationMode(.tail)
@@ -102,7 +98,7 @@ private struct ManagedRow: View {
                 .buttonStyle(ControlButtonStyle())
             } else {
                 cadence
-                Toggle("启用", isOn: Binding(get: { source.enabled }, set: { store.setEnabled(source.id, $0) }))
+                Toggle("启用", isOn: Binding(get: { source.enabled }, set: { store.setEnabled(source.id, $0, from: .managed(source.id)) }))
                     .toggleStyle(PaneSwitchStyle())
                     .labelsHidden()
                     .help(source.enabled ? "已启用" : "已停用：自动和手动都会跳过")
@@ -115,6 +111,25 @@ private struct ManagedRow: View {
         .onHover { hovered = $0 }
         .contextMenu {
             Button("移除此来源…") { confirming = source.id }
+        }
+    }
+
+    /// 名称下面一行：确认移除时说会删掉什么；上次修改周期、移除、启停没做成时写原因；平时是命令预览。
+    @ViewBuilder private func secondLine(removing: Bool) -> some View {
+        if removing {
+            Text("命令和周期会从 recipes.toml 里一起删掉")
+                .font(Theme.Typeface.caption)
+                .foregroundStyle(Theme.Palette.dim)
+        } else if let problem = board.problem(.managed(source.id)) {
+            Text(problem)
+                .font(Theme.Typeface.caption)
+                .foregroundStyle(Theme.Palette.dim)
+                .help(problem)
+        } else {
+            Text(command)
+                .font(Theme.Typeface.mono)
+                .foregroundStyle(Theme.Palette.dim)
+                .help(command)
         }
     }
 
@@ -148,9 +163,11 @@ private struct ManagedRow: View {
 }
 
 /// 可添加的预设：品牌图标（未安装时去色）、名称与“周期 · 说明”、是否安装、添加按钮。
+/// 添加没成功时按钮恢复，第二行换成原因。
 private struct PresetRow: View {
     let preset: Preset
     let adding: Bool
+    let problem: String?
     let add: () -> Void
 
     var body: some View {
@@ -161,7 +178,7 @@ private struct PresetRow: View {
                 Text(preset.label)
                     .font(Theme.Typeface.body)
                     .foregroundStyle(Theme.Palette.ink)
-                Text("\(cadence) · \(preset.detail)")
+                Text(problem ?? "\(cadence) · \(preset.detail)")
                     .font(Theme.Typeface.caption)
                     .foregroundStyle(Theme.Palette.dim)
                     .monospacedDigit()
@@ -169,7 +186,7 @@ private struct PresetRow: View {
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .help([preset.label, preset.detail, preset.note].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+            .help([preset.label, problem ?? preset.detail, preset.note].filter { !$0.isEmpty }.joined(separator: "\n\n"))
             if !preset.installed {
                 Text("未安装")
                     .font(Theme.Typeface.caption)

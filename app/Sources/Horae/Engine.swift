@@ -36,6 +36,35 @@ struct Preset: Codable, Identifiable {
     var note: String
 }
 
+/// 一次 horae 子进程调用的原始结果。
+struct ProcessOutcome {
+    /// 子进程没起来时系统给的原因。
+    var launchError: String?
+    /// 是否经 /usr/bin/env 在 PATH 里找 horae：这时退出码 127 是 env 没找到它。
+    var viaEnv: Bool
+    var status: Int32
+    var stdout: Data
+    var stderr: Data
+}
+
+/// horae 调用失败的原因。
+enum EngineError: Error, Equatable {
+    /// ~/.local/bin/horae 不可执行，PATH 里也找不到。
+    case missing
+    /// 引擎报错退出，带它写在 stderr 的原话。
+    case failed(String)
+    /// 起不来、输出读不懂、写不进控制文件这类意外。
+    case unexpected(String)
+
+    /// 写在出错那一行第二行的原因。
+    var reason: String {
+        switch self {
+        case .missing: "没有找到 horae 引擎"
+        case let .failed(message), let .unexpected(message): message
+        }
+    }
+}
+
 // Engine 是与 Go 引擎(horae CLI + state 目录契约文件)的全部接口。
 // 读契约文件 / 跑 status --json / shell out 手动触发 / 写 pause+overrides。
 enum Engine {
@@ -103,55 +132,120 @@ enum Engine {
 
     // MARK: CLI
 
+    /// 找不到引擎时“安装说明”打开的地方：README 的安装一节。
+    static let installGuideURL = URL(string: "https://github.com/yaoguohh/horae/blob/main/README.zh-CN.md#%E5%AE%89%E8%A3%85")!
+
     // makeProcess 优先用 ~/.local/bin/horae；否则经 /usr/bin/env 走 PATH。
-    private static func makeProcess(_ args: [String]) -> Process {
+    private static func makeProcess(_ args: [String]) -> (process: Process, viaEnv: Bool) {
         let p = Process()
         let local = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/bin/horae")
         if FileManager.default.isExecutableFile(atPath: local.path) {
             p.executableURL = local
             p.arguments = args
-        } else {
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            p.arguments = ["horae"] + args
+            return (p, false)
+        }
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = ["horae"] + args
+        return (p, true)
+    }
+
+    /// 另一条线程读到的输出；group.wait() 之后才取，不会和写入同时发生。
+    private final class Collected: @unchecked Sendable {
+        var data = Data()
+    }
+
+    /// execute 同步跑一次 horae 并收齐两路输出（请在后台线程调用）。
+    private static func execute(_ args: [String], input: Data? = nil) -> ProcessOutcome {
+        let (p, viaEnv) = makeProcess(args)
+        let out = Pipe(), err = Pipe()
+        let inPipe = input.map { _ in Pipe() }
+        p.standardOutput = out
+        p.standardError = err
+        p.standardInput = inPipe ?? FileHandle.nullDevice
+        do {
+            try p.run()
+        } catch {
+            return ProcessOutcome(launchError: error.localizedDescription, viaEnv: viaEnv, status: -1, stdout: Data(), stderr: Data())
+        }
+        if let input, let inPipe { feed(input, to: inPipe.fileHandleForWriting) }
+        // stderr 在另一条线程读：两路都读到底，哪一路写满管道缓冲都不会把子进程卡住。
+        let stderr = Collected()
+        let errHandle = err.fileHandleForReading
+        let group = DispatchGroup()
+        DispatchQueue.global(qos: .utility).async(group: group) { stderr.data = errHandle.readDataToEndOfFile() }
+        let stdout = out.fileHandleForReading.readDataToEndOfFile()
+        group.wait()
+        p.waitUntilExit()
+        return ProcessOutcome(launchError: nil, viaEnv: viaEnv, status: p.terminationStatus, stdout: stdout, stderr: stderr.data)
+    }
+
+    // 子进程可能没读 stdin 就退出了（如 env 找不到 horae）。写一个读端已关的管道默认收到 SIGPIPE，
+    // 整个 app 被杀掉；关掉这个管道的 SIGPIPE，写入才会变成可捕获的 EPIPE。
+    // 用可抛 Swift error 的 write(contentsOf:)，而非弃用 write(_:) 抛出的、try? 接不住的 ObjC NSException。
+    private static func feed(_ data: Data, to handle: FileHandle) {
+        _ = fcntl(handle.fileDescriptor, F_SETNOSIGPIPE, 1)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.close()
+        } catch {
+            // 子进程没读完 stdin 就退出了，原因在它的退出码和 stderr 里。
+            try? handle.close()
+        }
+    }
+
+    /// classify 把一次调用分成成功与三类失败。退出码非 0 而 stderr 为空的只有 horae run：
+    /// 有来源没更新成功，那是更新结果，由 status 表达，不算调用失败。
+    static func classify(_ o: ProcessOutcome) -> Result<Data, EngineError> {
+        if let launchError = o.launchError { return .failure(.unexpected("无法启动 horae：\(launchError)")) }
+        if o.viaEnv, o.status == 127 { return .failure(.missing) }
+        let message = String(decoding: o.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if o.status != 0, !message.isEmpty { return .failure(.failed(message)) }
+        return .success(o.stdout)
+    }
+
+    // runStatus 同步跑 horae status --json(请在后台线程调用)。
+    static func runStatus() -> Result<StatusView, EngineError> {
+        classify(execute(["status", "--json"])).flatMap { data in
+            guard let view = try? decoder.decode(StatusView.self, from: data) else {
+                return .failure(.unexpected("引擎返回的状态无法解析，可能是引擎和 app 的版本不一致"))
+            }
+            return .success(view)
+        }
+    }
+
+    /// startRun 起一次 horae run --force --wait，ids 为 nil 时跑全部启用的来源；结束时在后台线程回调。
+    /// --wait：撞单实例锁则排队等上一轮结束再跑，而非静默丢弃。返回 nil 是没起来，回调已经给出原因。
+    static func startRun(only ids: [String]?, onExit: @escaping @Sendable (Result<Void, EngineError>) -> Void) -> Process? {
+        var args = ["run", "--force", "--wait"]
+        if let ids { args += ["--only", ids.joined(separator: ",")] }
+        let (p, viaEnv) = makeProcess(args)
+        let err = Pipe()
+        let errHandle = err.fileHandleForReading
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = err
+        // run 只在出错时写 stderr，几行字，等它退出后再读不会写满管道。
+        p.terminationHandler = { proc in
+            let outcome = ProcessOutcome(launchError: nil, viaEnv: viaEnv, status: proc.terminationStatus,
+                                         stdout: Data(), stderr: errHandle.readDataToEndOfFile())
+            onExit(classify(outcome).map { _ in })
+        }
+        do {
+            try p.run()
+        } catch {
+            let outcome = ProcessOutcome(launchError: error.localizedDescription, viaEnv: viaEnv, status: -1, stdout: Data(), stderr: Data())
+            onExit(classify(outcome).map { _ in })
+            return nil
         }
         return p
     }
 
-    // runStatus 同步跑 horae status --json(请在后台线程调用)。
-    static func runStatus() -> StatusView? {
-        let p = makeProcess(["status", "--json"])
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        do {
-            try p.run()
-        } catch {
-            return nil
-        }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return try? decoder.decode(StatusView.self, from: data)
-    }
-
-    // triggerRun 异步触发一次更新(only 为某源 id 时只跑该源)。
-    // wait=true 时带 --wait: 撞单实例锁则排队等待上一轮结束再跑, 而非静默丢弃(手动触发用)。
-    static func triggerRun(only: String?, wait: Bool = false) {
-        var args = ["run", "--force"]
-        if let only { args = ["run", "--only", only, "--force"] }
-        if wait { args.append("--wait") }
-        let p = makeProcess(args)
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        try? p.run()
-    }
-
     // MARK: 写控制文件(原子)
 
-    static func writePause(_ pause: Pause) {
+    static func writePause(_ pause: Pause) -> Result<Void, EngineError> {
         writeJSON(pause, to: pauseURL)
     }
 
-    static func writeOverrides(_ overrides: [String: Override]) {
+    static func writeOverrides(_ overrides: [String: Override]) -> Result<Void, EngineError> {
         writeJSON(overrides, to: overridesURL)
     }
 
@@ -163,29 +257,63 @@ enum Engine {
         read(pauseURL) ?? Pause(paused: false, until: nil)
     }
 
-    private static func writeJSON<T: Encodable>(_ value: T, to url: URL) {
-        guard let data = try? encoder.encode(value) else { return }
-        try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
-        let tmp = url.appendingPathExtension("tmp")
+    /// writeJSON 原子写一个控制文件（.atomic 先写临时文件再改名，引擎读不到半截内容）。
+    /// 写不进时带上文件名和系统给的原因，由发起的那一行写出来。
+    static func writeJSON<T: Encodable>(_ value: T, to url: URL) -> Result<Void, EngineError> {
         do {
-            try data.write(to: tmp, options: .atomic)
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+            let data = try encoder.encode(value)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            return .success(())
         } catch {
-            try? data.write(to: url, options: .atomic)
+            return .failure(.unexpected("无法写入 \(url.lastPathComponent)：\(systemReason(error))"))
         }
+    }
+
+    /// 系统给的原因：取底层的 POSIX 错误（“Permission denied”），没有时用错误本身的说明。
+    private static func systemReason(_ error: Error) -> String {
+        let ns = error as NSError
+        if let posix = ns.userInfo[NSUnderlyingErrorKey] as? NSError, posix.domain == NSPOSIXErrorDomain {
+            return String(cString: strerror(Int32(posix.code)))
+        }
+        return ns.localizedDescription
     }
 
     // MARK: 运行日志
 
-    static func recentLogEntries(limit: Int = 250) -> [LogEntry] {
+    /// 引擎保留运行日志的天数（main.go 调 logs.Prune 时传的 14）。
+    static let logRetentionDays = 14
+
+    /// retainedLogFiles 取保留期内的 run-YYYYMMDD.log，新的在前。边界与引擎 logs.stale 相同：
+    /// 早于“今天 00:00 往前 14 天”的才过期。引擎只在运行时清理，这里按同一规则再筛，“近 14 天”才成立。
+    static func retainedLogFiles(_ names: [String], now: Date) -> [String] {
+        let calendar = Calendar.current
+        guard let cutoff = calendar.date(byAdding: .day, value: -logRetentionDays, to: calendar.startOfDay(for: now)) else { return [] }
+        let day = DateFormatter()
+        day.locale = Locale(identifier: "en_US_POSIX")
+        day.calendar = Calendar(identifier: .gregorian)
+        day.timeZone = calendar.timeZone
+        day.dateFormat = "yyyyMMdd"
+        return names.filter { name in
+            guard name.hasPrefix("run-"), name.hasSuffix(".log") else { return false }
+            let stamp = String(name.dropFirst(4).dropLast(4))
+            guard stamp.count == 8, let date = day.date(from: stamp) else { return false }
+            return date >= cutoff
+        }
+        .sorted(by: >)
+    }
+
+    /// 保留期内的全部执行记录，新的在前。
+    static func recentLogEntries(now: Date = Date()) -> [LogEntry] {
         guard let files = try? FileManager.default.contentsOfDirectory(atPath: logDir.path) else { return [] }
-        let logFiles = files.filter { $0.hasPrefix("run-") && $0.hasSuffix(".log") }.sorted(by: >)
         var entries: [LogEntry] = []
-        for name in logFiles.prefix(4) {
+        for name in retainedLogFiles(files, now: now) {
             guard let text = try? String(contentsOf: logDir.appending(path: name), encoding: .utf8) else { continue }
             for raw in text.split(separator: "\n") {
+                // 每次检查都给没到期的来源写一条 skipped，占了日志的绝大多数，先按字面跳过、不逐字解析。
+                // status 字段在 stderr_tail 之前，第一处“ status=”就是它。
+                if let field = raw.range(of: " status="), raw[field.upperBound...].hasPrefix("skipped") { continue }
                 let kv = parseSlogLine(String(raw))
-                // 只看真正执行过的(成功/失败/超时)，滤掉每小时 not-due 的"跳过"噪声。
                 guard kv["msg"] == "step", kv["status"] != "skipped" else { continue }
                 entries.append(LogEntry(
                     time: parseISO(kv["time"] ?? ""),
@@ -196,9 +324,8 @@ enum Engine {
                     detail: kv["stderr_tail"] ?? ""
                 ))
             }
-            if entries.count >= limit { break }
         }
-        return Array(entries.sorted { $0.time > $1.time }.prefix(limit))
+        return entries.sorted { $0.time > $1.time }
     }
 
     // slogEscapes：slog 引号值用 Go strconv.Quote 转义，失败输出里的换行与制表符要还原。
@@ -238,43 +365,24 @@ enum Engine {
 
     // MARK: 源管理(config 命令读写 recipe.toml；方案甲)
 
-    static func configList() -> [ConfigStep] {
-        let p = makeProcess(["config", "list"])
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return [] }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return (try? decoder.decode([ConfigStep].self, from: data)) ?? []
-    }
+    // 以下三个同步跑，请在后台线程调用。
 
-    static func configAdd(_ step: ConfigStep) {
-        guard let data = try? encoder.encode(step) else { return }
-        let p = makeProcess(["config", "add"])
-        let inPipe = Pipe()
-        p.standardInput = inPipe
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return }
-        // 用可抛 Swift error 的现代 API：子进程提前退出时 EPIPE 是可捕获的 error，
-        // 而非弃用 write(_:)/closeFile() 抛出的、try? 接不住的 ObjC NSException(会崩溃整个 app)。
-        let handle = inPipe.fileHandleForWriting
-        do {
-            try handle.write(contentsOf: data)
-            try handle.close()
-        } catch {
-            // 子进程在读完 stdin 前已退出，放弃写入即可。
+    static func configList() -> Result<[ConfigStep], EngineError> {
+        classify(execute(["config", "list"])).flatMap { data in
+            guard let steps = try? decoder.decode([ConfigStep].self, from: data) else {
+                return .failure(.unexpected("引擎返回的来源无法解析"))
+            }
+            return .success(steps)
         }
-        p.waitUntilExit()
     }
 
-    static func configRemove(_ id: String) {
-        let p = makeProcess(["config", "remove", id])
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return }
-        p.waitUntilExit()
+    static func configAdd(_ step: ConfigStep) -> Result<Void, EngineError> {
+        guard let data = try? encoder.encode(step) else { return .failure(.unexpected("来源无法编码")) }
+        return classify(execute(["config", "add"], input: data)).map { _ in }
+    }
+
+    static func configRemove(_ id: String) -> Result<Void, EngineError> {
+        classify(execute(["config", "remove", id])).map { _ in }
     }
 
     static func loadPresets() -> [Preset] {

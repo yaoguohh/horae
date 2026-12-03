@@ -10,10 +10,65 @@ enum OverallState {
     case idle, running, attention, paused
 }
 
+/// 引擎能不能把来源读出来。没读出来时界面不画来源表，头部给出能解决它的那一步。
+enum EngineState: Equatable {
+    /// 启动后还没读完第一次。
+    case loading
+    /// ~/.local/bin/horae 不可执行，PATH 里也找不到。
+    case missing
+    /// status 报错退出（多半是 recipes.toml 写错了），带引擎的原话。
+    case unreadable(String)
+    /// 从没读成功过就起不来或输出读不懂（多半是引擎坏了或和 app 版本对不上），带原因。
+    case unusable(String)
+    case ready
+}
+
+/// status 读取的累积结果。找不到引擎、引擎报错是确定的事实，立即换状态；
+/// 起不来、输出读不懂这类偶然失败保留上一次读到的来源，从没读成功过时才算引擎无法使用。
+struct EngineReading {
+    private(set) var state: EngineState = .loading
+    private(set) var status: StatusView?
+
+    mutating func apply(_ result: Result<StatusView, EngineError>) {
+        switch result {
+        case let .success(view):
+            status = view
+            state = .ready
+        case .failure(.missing):
+            state = .missing
+        case let .failure(.failed(message)):
+            state = .unreadable(message)
+        case let .failure(.unexpected(message)):
+            if status == nil { state = .unusable(message) }
+        }
+    }
+}
+
+/// 用户动作落在哪一行：进行中的按钮和失败原因都跟着这一行。
+enum ActionTarget: Hashable {
+    /// 头部的“全部更新”或“重试”。
+    case header
+    /// 来源表里这个来源的“更新”或“重试”。
+    case source(String)
+    /// 管理来源里这个来源的周期或移除。
+    case managed(String)
+    /// 可添加的预设。
+    case preset(String)
+}
+
+/// 一次没做成的动作。action 用按钮上的字（全部更新、重试、更新、添加、修改周期、移除、暂停、恢复、停用、启用），
+/// 写出来是“更新出错：原因”，看得出是刚才点的哪一下没成。
+struct ActionFailure: Equatable {
+    let action: String
+    let reason: String
+
+    var text: String { "\(action)出错：\(reason)" }
+}
+
 /// 来源“下次最早”可能自动运行的时刻。
 enum Earliest: Equatable {
     case disabled
-    /// 已到期，等下一次每小时检查。
+    /// 已到期，等下一次检查（每 5 分钟一次）。
     case due
     /// 暂停到手动恢复。
     case pausedIndefinitely
@@ -43,6 +98,8 @@ struct Verdict {
 /// 弹窗在某一时刻需要的全部事实。状态判定、优先级和措辞规则都在这里（规格第 5 节），视图只读它。
 struct Board {
     let now: Date
+    let engine: EngineState
+    /// 最近一次读到的来源；引擎没就绪时视图不画它们。
     let sources: [Source]
     let current: Current?
     let queued: Set<String>
@@ -52,6 +109,10 @@ struct Board {
     let steps: [String: ConfigStep]
     /// 运行日志，新的在前。
     let log: [LogEntry]
+    /// app 起的“全部更新”还没结束。
+    let runAllPending: Bool
+    /// 最近一次没做成的动作，写在那一行第二行。
+    let problems: [ActionTarget: ActionFailure]
 
     /// 同一轮的日志在这一轮结束时一次写出，时间戳相差不到这个间隔。
     static let roundWindow: TimeInterval = 2
@@ -77,11 +138,76 @@ struct Board {
     var unsuccessful: [Source] { sources.filter { $0.enabled && $0.isUnsuccessful } }
 
     var overall: OverallState {
+        switch engine {
+        case .missing, .unreadable, .unusable: return .attention
+        case .loading: return .idle
+        case .ready: break
+        }
         if running != nil { return .running }
         if !unsuccessful.isEmpty { return .attention }
         if paused { return .paused }
         return .idle
     }
+
+    // MARK: 弹窗主体
+
+    /// 主弹窗画什么：只有引擎就绪且有来源时才有表头、来源表和暂停。
+    enum Content: Equatable {
+        case loading, missing, unreadable(String), unusable(String), empty, table
+    }
+
+    var content: Content {
+        switch engine {
+        case .loading: .loading
+        case .missing: .missing
+        case let .unreadable(message): .unreadable(message)
+        case let .unusable(message): .unusable(message)
+        case .ready: sources.isEmpty ? .empty : .table
+        }
+    }
+
+    /// 头部右边的按钮：总给当下能推进一步的那个动作。
+    enum HeaderAction: Equatable {
+        case installGuide, openRecipe, addSource
+        /// 运行中或 app 起的上一轮还没结束时置灰。
+        case runAll(enabled: Bool)
+        /// 重跑没成功的来源；ids 是其中还没排队的，count 是没成功的总数。
+        case retry(ids: [String], count: Int)
+
+        var title: String {
+            switch self {
+            case .installGuide: "安装说明"
+            case .openRecipe: "打开 recipes.toml"
+            case .addSource: "添加来源"
+            case .runAll: "全部更新"
+            case let .retry(_, count): count == 1 ? "重试" : "重试 \(count) 项"
+            }
+        }
+
+        var enabled: Bool {
+            switch self {
+            case let .runAll(enabled): enabled
+            case let .retry(ids, _): !ids.isEmpty
+            case .installGuide, .openRecipe, .addSource: true
+            }
+        }
+    }
+
+    var headerAction: HeaderAction? {
+        switch content {
+        case .loading: return nil
+        case .missing, .unusable: return .installGuide
+        case .unreadable: return .openRecipe
+        case .empty: return .addSource
+        case .table: break
+        }
+        if running != nil { return .runAll(enabled: false) }
+        let bad = unsuccessful
+        if !bad.isEmpty { return .retry(ids: bad.map(\.id).filter { !queued.contains($0) }, count: bad.count) }
+        return .runAll(enabled: !runAllPending)
+    }
+
+    func problem(_ target: ActionTarget) -> String? { problems[target]?.text }
 
     // MARK: 来源表的两列
 
@@ -161,7 +287,7 @@ struct Board {
 
     // MARK: 最近一轮
 
-    /// 最近一轮真正执行过来源的运行。last-run.json 在每小时检查时也会写，检查时没有到期来源就是 0 项，
+    /// 最近一轮真正执行过来源的运行。last-run.json 在每 5 分钟一次的检查时也会写，检查时没有到期来源就是 0 项，
     /// 这时从运行日志取最近一轮。
     var lastRound: RunRound? {
         if let lr = lastRun, lr.summary.ran > 0 {
@@ -175,8 +301,23 @@ struct Board {
 
     // MARK: 总述
 
-    /// 头部一句总述：正在更新 > 有未成功 > 已暂停 > 全部正常。
+    /// 头部一句总述。引擎没读出来源时说是哪一种；否则正在更新 > 有未成功 > 已暂停 > 还没有运行过 > 全部正常。
+    /// 头部的动作（全部更新、重试、暂停、恢复）没做成时，补充换成“<动作>出错：<原因>”，运行中也一样。
     func verdict(at time: Date) -> Verdict {
+        switch content {
+        case .loading: return Verdict(title: "正在读取来源", subtitle: "")
+        case .missing: return Verdict(title: "没有找到 horae 引擎", subtitle: "自动更新没有在运行")
+        case .unreadable: return Verdict(title: "读取来源失败", subtitle: "改好之前不会自动更新")
+        case .unusable: return Verdict(title: "horae 引擎无法使用", subtitle: "看不到来源和运行状态")
+        case .empty: return Verdict(title: "还没有来源", subtitle: "添加后按各自的周期自动更新")
+        case .table: break
+        }
+        var verdict = tableVerdict(at: time)
+        if let problem = problem(.header) { verdict.subtitle = problem }
+        return verdict
+    }
+
+    private func tableVerdict(at time: Date) -> Verdict {
         let bad = unsuccessful
         if let cur = running {
             var parts: [String] = []
@@ -197,14 +338,21 @@ struct Board {
             let resume = pausedUntil.map { "\(Format.prose($0, now: now)) 恢复" } ?? "不会自动恢复"
             return Verdict(title: "自动更新已暂停", subtitle: "\(resume)，手动更新不受影响")
         }
-        if sources.isEmpty {
-            return Verdict(title: "还没有来源", subtitle: "在设置的“管理来源”里添加")
+        if sources.allSatisfy({ $0.status == "never" }) {
+            return Verdict(title: "还没有运行过", subtitle: neverRanNote)
         }
         guard let round = lastRound else {
-            return Verdict(title: "全部正常", subtitle: "还没有运行记录")
+            // 跑过，但最近一轮已经随日志过了保留期。
+            return Verdict(title: "全部正常", subtitle: "近 \(Engine.logRetentionDays) 天没有运行记录")
         }
         let summary = "\(round.ok) 项成功" + (round.unsuccessful > 0 ? "、\(round.unsuccessful) 项未成功" : "")
         return Verdict(title: "全部正常", subtitle: "最近一次运行 \(Format.column(round.finishedAt, now: now))，\(summary)")
+    }
+
+    /// 一次都没跑过时的补充：启用的来源都已到期，等下一次检查。
+    private var neverRanNote: String {
+        let due = sources.filter { earliest(of: $0) == .due }.count
+        return due > 0 ? "\(due) 个来源已到期，下次检查时开始" : "来源都已停用"
     }
 
     /// 底栏左侧在暂停时写明暂停到何时。

@@ -1,0 +1,121 @@
+import Foundation
+@testable import Horae
+import Testing
+
+struct EngineClassifyTests {
+    private func outcome(status: Int32, stdout: String = "", stderr: String = "", viaEnv: Bool = false,
+                         launchError: String? = nil) -> ProcessOutcome {
+        ProcessOutcome(launchError: launchError, viaEnv: viaEnv, status: status,
+                       stdout: Data(stdout.utf8), stderr: Data(stderr.utf8))
+    }
+
+    @Test func successReturnsStdout() {
+        #expect(Engine.classify(outcome(status: 0, stdout: "[]")) == .success(Data("[]".utf8)))
+    }
+
+    @Test func envNotFindingHoraeMeansMissing() {
+        let o = outcome(status: 127, stderr: "env: horae: No such file or directory\n", viaEnv: true)
+        #expect(Engine.classify(o) == .failure(.missing))
+    }
+
+    @Test func engineErrorCarriesItsOwnWords() {
+        let o = outcome(status: 1, stderr: "加载 recipe 失败: parse recipe: 第 3 行第 9 列: bad\n")
+        #expect(Engine.classify(o) == .failure(.failed("加载 recipe 失败: parse recipe: 第 3 行第 9 列: bad")))
+    }
+
+    // horae run 有来源失败时退出 1 但 stderr 为空：那是更新结果，由 status 表达，不算调用失败。
+    @Test func runWithFailedStepsIsNotACallFailure() {
+        #expect(Engine.classify(outcome(status: 1)) == .success(Data()))
+    }
+
+    @Test func launchFailureIsUnexpected() {
+        #expect(Engine.classify(outcome(status: -1, launchError: "denied")) == .failure(.unexpected("无法启动 horae：denied")))
+    }
+
+    @Test func reasonsReadAsSentences() {
+        #expect(EngineError.missing.reason == "没有找到 horae 引擎")
+        #expect(EngineError.failed("未找到 step: x").reason == "未找到 step: x")
+    }
+}
+
+struct EngineReadingTests {
+    private let view = StatusView(generatedAt: fixedNow, paused: false, pausedUntil: nil, sources: [source("brew")])
+
+    @Test func successMakesItReady() {
+        var r = EngineReading()
+        r.apply(.success(view))
+        #expect(r.state == .ready)
+        #expect(r.status?.sources.count == 1)
+    }
+
+    @Test func definiteFailuresReplaceTheState() {
+        var r = EngineReading()
+        r.apply(.success(view))
+        r.apply(.failure(.missing))
+        #expect(r.state == .missing)
+        r.apply(.failure(.failed("加载 recipe 失败: x")))
+        #expect(r.state == .unreadable("加载 recipe 失败: x"))
+    }
+
+    @Test func occasionalFailureKeepsTheLastReading() {
+        var r = EngineReading()
+        r.apply(.success(view))
+        r.apply(.failure(.unexpected("引擎返回的状态无法解析")))
+        #expect(r.state == .ready)
+        #expect(r.status?.sources.count == 1)
+    }
+
+    // 从没读成功过就起不来或读不懂，多半是引擎坏了或版本对不上，打开 recipes.toml 解决不了。
+    @Test func unexpectedFailureBeforeAnyReadMeansUnusable() {
+        var r = EngineReading()
+        r.apply(.failure(.unexpected("无法启动 horae：denied")))
+        #expect(r.state == .unusable("无法启动 horae：denied"))
+    }
+
+    @Test func engineErrorStillMeansUnreadable() {
+        var r = EngineReading()
+        r.apply(.failure(.failed("加载 recipe 失败: x")))
+        #expect(r.state == .unreadable("加载 recipe 失败: x"))
+    }
+}
+
+struct LogRetentionTests {
+    @Test func keepsTheEnginesRetentionWindowNewestFirst() {
+        let names = ["run-20261203.log", "run-20261119.log", "run-20261118.log", "run-20261125.log",
+                     "notes.txt", "run-2026.log"]
+        #expect(Engine.retainedLogFiles(names, now: fixedNow) == ["run-20261203.log", "run-20261125.log", "run-20261119.log"])
+    }
+}
+
+struct ControlFileTests {
+    private func scratch() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "horae-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @Test func writeCreatesTheFile() throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appending(path: "state/pause.json")
+        guard case .success = Engine.writeJSON(Pause(paused: true, until: nil), to: url) else {
+            Issue.record("write failed")
+            return
+        }
+        #expect(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test func writeFailureSaysWhichFileAndWhy() throws {
+        let dir = try scratch()
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        guard case let .failure(error) = Engine.writeJSON(Pause(paused: true, until: nil), to: dir.appending(path: "pause.json")) else {
+            Issue.record("write into a read-only directory succeeded")
+            return
+        }
+        #expect(error.reason == "无法写入 pause.json：Permission denied")
+    }
+}

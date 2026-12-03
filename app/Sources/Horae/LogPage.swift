@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// 运行日志：近 14 天的执行按天分组，每条是品牌图标、时刻、名称、时长。未成功的条目可以展开看输出，
+/// 运行日志：保留期（近 14 天）内的执行按天分组，每条是品牌图标、时刻、名称、时长。未成功的条目可以展开看输出，
 /// 带“重试”和“拷贝输出”；右上角可以只看未成功、打开日志文件夹。
 struct LogPage: View {
     @EnvironmentObject var store: Store
@@ -32,7 +32,8 @@ struct LogPage: View {
                 FittedScroll(maxHeight: Theme.Metric.pageMaxHeight) {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if entries.isEmpty {
-                            SectionLabel(text: onlyUnsuccessful ? "近 14 天没有未成功的记录" : "近 14 天没有运行记录")
+                            let days = Engine.logRetentionDays
+                            SectionLabel(text: onlyUnsuccessful ? "近 \(days) 天没有未成功的记录" : "近 \(days) 天没有运行记录")
                         }
                         ForEach(Self.days(entries, now: board.now), id: \.title) { day in
                             SectionLabel(text: day.title)
@@ -139,7 +140,7 @@ private struct LogRow: View {
     }
 }
 
-/// 展开的失败输出：一句原因与用时，输出全文（可选中），“重试”与“拷贝输出”。
+/// 展开的失败输出：一句原因与用时，输出全文（可选中），“重试”与“拷贝输出”；重试没能起来时按钮旁写原因。
 private struct LogDetail: View {
     @EnvironmentObject var store: Store
     let entry: LogEntry
@@ -166,11 +167,19 @@ private struct LogDetail: View {
                 .padding(.top, Theme.Space.detailOutputTop)
                 .padding(.bottom, Theme.Space.detailOutputBottom)
             HStack(spacing: Theme.Space.detailActionsGap) {
-                Button("重试") { store.run(entry.source) }
+                Button("重试") { store.run(entry.source, action: "重试") }
                     .disabled(!canRetry)
                     .help(retryHelp)
                 Button(copied ? "已拷贝" : "拷贝输出") { copy(output) }
                     .disabled(output.isEmpty)
+                if let problem = board.problem(.source(entry.source)) {
+                    Text(problem)
+                        .font(Theme.Typeface.caption)
+                        .foregroundStyle(Theme.Palette.dim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(problem)
+                }
             }
             .buttonStyle(ControlButtonStyle())
         }

@@ -24,12 +24,19 @@ final class DirectoryWatcher {
 // Store：菜单栏 app 的全部可观察状态。
 @MainActor
 final class Store: ObservableObject {
-    @Published var status: StatusView?
+    /// status 读到的引擎状态与来源。
+    @Published private(set) var reading = EngineReading()
     @Published var current: Current?
     @Published var lastRun: LastRun?
-    // queued：用户点了刷新但尚未跑完的源(从点击到该步执行结束)。引擎单实例锁串行执行,
-    // 这里只为 UI 展示"排队中" + 去重(避免重复 spawn)。正在跑的源由 current 判定显示"正在更新"。
+    // queued：用户点了更新或重试、还没轮到的源。轮到它（成为 current 的运行步）后移出，
+    // 带它的那个进程结束时也一并移出（没轮到就结束的：停用、引擎报错）。只为 UI 展示"排队中" + 去重。
     @Published private(set) var queued: Set<String> = []
+    /// 已经发出、还没有结果的改配置动作（添加预设、改周期、移除）。
+    @Published private(set) var busy: Set<ActionTarget> = []
+    /// 最近一次没做成的动作，写在那一行第二行；同一处再做一次时清掉。
+    @Published private(set) var problems: [ActionTarget: ActionFailure] = [:]
+    /// app 自己起的、还没结束的 horae run：活着时同一件事不再起第二个（引擎串行执行，重复起只会多排一轮）。
+    @Published private var runs: [UUID: AppRun] = [:]
     // 配方里的来源定义(周期、命令)与运行日志：弹窗打开时、运行结束后、增删改来源后重读。
     @Published private(set) var steps: [ConfigStep] = []
     @Published private(set) var log: [LogEntry] = []
@@ -44,6 +51,15 @@ final class Store: ObservableObject {
     // 上一次观察到的"正在运行步"id：用于在该步不再是当前运行步时把它移出 queued。
     private var lastRunningStep: String?
     private let notifier = Notifier()
+
+    /// app 起的一次 horae run；ids 为 nil 是“全部更新”。留住进程，结束时由 terminationHandler 回报。
+    private struct AppRun {
+        let process: Process
+        let ids: [String]?
+    }
+
+    /// app 起的“全部更新”还没结束。
+    private var runAllPending: Bool { runs.values.contains { $0.ids == nil } }
 
     init() {
         notifier.setup()
@@ -86,8 +102,9 @@ final class Store: ObservableObject {
         refreshStatus()
     }
 
-    // popoverOpened：弹窗每次打开时重读配方与日志(用户可能手改了 recipes.toml)。
+    // popoverOpened：弹窗每次打开时重读状态、配方与日志(用户可能手改了 recipes.toml)。
     func popoverOpened() {
+        refreshStatus()
         reloadSteps()
         reloadLog()
     }
@@ -96,21 +113,25 @@ final class Store: ObservableObject {
     func board(now: Date = Date()) -> Board {
         Board(
             now: now,
-            sources: status?.sources ?? [],
+            engine: reading.state,
+            sources: reading.status?.sources ?? [],
             current: current,
             queued: queued,
-            paused: status?.paused == true,
-            pausedUntil: status?.pausedUntil,
+            paused: reading.status?.paused == true,
+            pausedUntil: reading.status?.pausedUntil,
             lastRun: lastRun,
             steps: Dictionary(steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
-            log: log
+            log: log,
+            runAllPending: runAllPending,
+            problems: problems
         )
     }
 
+    // 读不出来时保留上一次的来源定义；引擎出了什么问题由 status 那一路显示。
     private func reloadSteps() {
         Task.detached(priority: .utility) {
-            let s = Engine.configList()
-            await MainActor.run { self.steps = s }
+            let result = Engine.configList()
+            await MainActor.run { if case let .success(steps) = result { self.steps = steps } }
         }
     }
 
@@ -133,8 +154,8 @@ final class Store: ObservableObject {
 
     func refreshStatus() {
         Task.detached(priority: .utility) {
-            let s = Engine.runStatus()
-            await MainActor.run { self.status = s }
+            let result = Engine.runStatus()
+            await MainActor.run { self.reading.apply(result) }
         }
     }
 
@@ -147,40 +168,78 @@ final class Store: ObservableObject {
     // MARK: 用户动作
 
     func runAll() {
-        // --wait: 若有 cadence/手动 run 在跑, 排队等待而非静默丢弃。
-        Engine.triggerRun(only: nil, wait: true)
+        guard !runAllPending else { return }
+        launch(ids: nil, from: .header, action: "全部更新")
+    }
+
+    /// retry 只重跑这几个没成功的来源（头部“重试”），它们进入排队。
+    func retry(_ ids: [String]) {
+        let fresh = ids.filter { !isPending($0) }
+        guard !fresh.isEmpty else { return }
+        launch(ids: fresh, from: .header, action: "重试")
+    }
+
+    /// run 更新一个来源；action 是点的那个按钮上的字（“更新”或“重试”），失败时写进原因。
+    func run(_ id: String, action: String) {
+        guard !isPending(id) else { return }
+        launch(ids: [id], from: .source(id), action: action)
+    }
+
+    /// 已排队或正在跑：再点不重复起进程。
+    private func isPending(_ id: String) -> Bool {
+        queued.contains(id) || (current?.running == true && current?.step == id)
+    }
+
+    private func launch(ids: [String]?, from target: ActionTarget, action: String) {
+        problems[target] = nil
+        if let ids { queued.formUnion(ids) }
+        let key = UUID()
+        // 回调回到主线程时 launch 已经返回，runs 里已经有这一项（没起来时不记）。
+        let process = Engine.startRun(only: ids) { [weak self] result in
+            Task { @MainActor in self?.finishRun(key, ids: ids, result: result, failure: (target, action)) }
+        }
+        if let process { runs[key] = AppRun(process: process, ids: ids) }
         bumpSoon()
     }
 
-    func run(_ id: String) {
-        // 已排队或正在跑该源 → 忽略重复点击, 不重复 spawn(引擎串行执行, 重复 spawn 只会多一个空跑)。
-        if queued.contains(id) || (current?.running == true && current?.step == id) { return }
-        queued.insert(id)
-        // --wait: 撞单实例锁则排队等上一轮结束再跑, 配合 queued 的"排队中"展示。
-        Engine.triggerRun(only: id, wait: true)
-        bumpSoon()
+    private func finishRun(_ key: UUID, ids: [String]?, result: Result<Void, EngineError>, failure: (ActionTarget, String)) {
+        runs[key] = nil
+        if let ids { queued.subtract(ids) }
+        record(result, failure.1, at: failure.0)
+        tick()
     }
 
-    func setEnabled(_ id: String, _ enabled: Bool) {
+    /// 记下动作的结果：没做成时写在发起的那一行（开始前已清掉旧的）。
+    private func record(_ result: Result<Void, EngineError>, _ action: String, at target: ActionTarget) {
+        if case let .failure(error) = result { problems[target] = ActionFailure(action: action, reason: error.reason) }
+    }
+
+    /// setEnabled 启用或停用一个来源；target 是点它的那一行（来源表或管理来源），没做成时写在那里。
+    func setEnabled(_ id: String, _ enabled: Bool, from target: ActionTarget) {
+        problems[target] = nil
         var ov = Engine.loadOverrides()
         if enabled {
             ov.removeValue(forKey: id) // 恢复 = 移除覆盖，回到 recipe 默认
         } else {
             ov[id] = Override(enabled: false)
-            // 禁用会让其待执行的 --wait run 被跳过(永不成为 current), 主动清掉排队态以免残留。
-            queued.remove(id)
         }
-        Engine.writeOverrides(ov)
+        let result = Engine.writeOverrides(ov)
+        // 停用会让其待执行的 --wait run 被跳过(永不成为 current), 主动清掉排队态以免残留。
+        if case .success = result, !enabled { queued.remove(id) }
+        record(result, enabled ? "启用" : "停用", at: target)
         refreshStatus()
     }
 
+    // 暂停与恢复没做成时写在头部补充。
     func pause(until: Date?) {
-        Engine.writePause(Pause(paused: true, until: until))
+        problems[.header] = nil
+        record(Engine.writePause(Pause(paused: true, until: until)), "暂停", at: .header)
         tick()
     }
 
     func resume() {
-        Engine.writePause(Pause(paused: false, until: nil))
+        problems[.header] = nil
+        record(Engine.writePause(Pause(paused: false, until: nil)), "恢复", at: .header)
         tick()
     }
 
@@ -191,12 +250,13 @@ final class Store: ObservableObject {
             id: preset.id, label: preset.label, cadence: preset.cadence,
             command: nil, shell: preset.shell, timeout: nil, env: nil, enabled: nil
         )
-        editRecipe { Engine.configAdd(step) }
+        editRecipe(.preset(preset.id), "添加") { Engine.configAdd(step) }
     }
 
     func remove(_ id: String) {
         queued.remove(id)
-        editRecipe { Engine.configRemove(id) }
+        problems[.source(id)] = nil
+        editRecipe(.managed(id), "移除") { Engine.configRemove(id) }
     }
 
     // setCadence 只改周期：以 config list 读到的完整定义 upsert，env/timeout/shell 原样保留。
@@ -204,16 +264,24 @@ final class Store: ObservableObject {
         guard var step = steps.first(where: { $0.id == id }), step.cadence != cadence.text else { return }
         step.cadence = cadence.text
         let updated = step
-        editRecipe { Engine.configAdd(updated) }
+        editRecipe(.managed(id), "修改周期") { Engine.configAdd(updated) }
     }
 
-    // editRecipe 在后台跑一次 config 子命令，然后重读配方与状态。
-    private func editRecipe(_ edit: @escaping @Sendable () -> Void) {
+    // editRecipe 在后台跑一次 config 子命令，然后重读配方与状态；失败时把原因记在发起的那一行。
+    // 进行中的按钮在配方重读完、和新配方同时恢复，不会先恢复成可点、再消失。
+    private func editRecipe(
+        _ target: ActionTarget, _ action: String, _ edit: @escaping @Sendable () -> Result<Void, EngineError>
+    ) {
+        guard !busy.contains(target) else { return }
+        busy.insert(target)
+        problems[target] = nil
         Task.detached(priority: .userInitiated) {
-            edit()
-            let s = Engine.configList()
+            let result = edit()
+            let listed = Engine.configList()
             await MainActor.run {
-                self.steps = s
+                self.busy.remove(target)
+                self.record(result, action, at: target)
+                if case let .success(steps) = listed { self.steps = steps }
                 self.refreshStatus()
             }
         }
