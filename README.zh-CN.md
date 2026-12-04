@@ -132,7 +132,7 @@ recipe 位于 `~/.config/horae/recipes.toml`（支持 `$XDG_CONFIG_HOME`）。
 | `[[step]].env` | 追加 / 覆盖环境变量（如注入 PATH） |
 | `[[step]].enabled` | `false` = 永不跑（占位）；缺省 `true` |
 
-**PATH 说明：** launchd 下 PATH 近乎空。horae 前置 `/opt/homebrew/bin` 并按注入的 PATH 解析裸命令。二进制在标准目录外（如 `~/.local/bin`、`~/.cargo/bin`）时，用绝对路径或给 step 设 `env.PATH`。
+**PATH 说明：** launchd 下 PATH 近乎空，菜单栏 app 起的那一轮只有系统目录。horae 运行来源时把 PATH 补齐标准目录（`/opt/homebrew/bin`、`/opt/homebrew/sbin`、`/usr/local/bin`、`/usr/bin`、`/bin`、`/usr/sbin`、`/sbin`，缺哪个补哪个），并按这个 PATH 解析裸命令。二进制在标准目录外（如 `~/.local/bin`、`~/.cargo/bin`）时，用绝对路径或给 step 设 `env.PATH`。
 
 | 用途 | 路径 |
 |---|---|

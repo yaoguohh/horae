@@ -216,7 +216,7 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 - `--only`/`--skip` 传入 recipe 中不存在的 step id → 报错并 `exit 2`（防拼写错被静默吞成空跑 + `exit 0`）。
 - `enabled=false` 的 step 即便被 `--only` 点名也**不执行**（禁用优先于点名，`enabled=false` 表示永不跑）；提示会说明"--only 命中但已禁用"，避免"--only 了却没反应"的困惑。
 - 撞单实例锁（上一轮还在跑）→ `exit 0` + 提示，不计为失败 run。
-- `config which` 找命令的规则和 runner 执行 step 时相同：裸命令在 `DefaultPATH()`（前置 `/opt/homebrew/bin`）的各目录里找；含 `/` 的参数直接看能不能执行，开头的 `$HOME/` 先换成家目录（预设命令用 `export PATH="$HOME/...:$PATH"` 补进的位置这样写）。找不到或不可执行的是 `null`，整体仍 `exit 0`；不给参数 `exit 2`。
+- `config which` 找命令的规则和 runner 执行 step 时相同：裸命令在 `DefaultPATH()`（补齐标准目录，见第 10 节第 1 条）的各目录里找；含 `/` 的参数直接看能不能执行，开头的 `$HOME/` 先换成家目录（预设命令用 `export PATH="$HOME/...:$PATH"` 补进的位置这样写）。找不到或不可执行的是 `null`，整体仍 `exit 0`；不给参数 `exit 2`。
 - `recipes.toml` 不存在等同没有来源的空 recipe：`status`、`config list` 正常返回 0 个来源，`config add` 新建文件。解析错误带行列号（“第 N 行第 M 列”），菜单栏 app 原样显示。
 
 ---
@@ -264,7 +264,7 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 
 先例反复踩的坑，全部预先堵上：
 
-1. **PATH 注入与裸命令解析**：launchd 下环境近乎空（`brew: command not found` 经典坑）。plist `EnvironmentVariables` 设 PATH；工具用 `DefaultPATH()`（前置 `/opt/homebrew/bin`）作为 basePATH 注入子进程 env。**关键**：`exec.LookPath` 只读进程 ambient PATH、不读 `cmd.Env`，所以 runner 对裸命令（不含 `/`）**显式在 basePATH 各目录里查找二进制**再用绝对路径执行，使注入的 PATH 真正生效。二进制在 `~/.local/bin`/`~/.cargo/bin` 等**非标准目录**的源，recipe 用**绝对路径**（如 npm 步骤），不要依赖裸命令解析。
+1. **PATH 注入与裸命令解析**：launchd 下环境近乎空（`brew: command not found` 经典坑）。plist `EnvironmentVariables` 设 PATH；工具用 `DefaultPATH()` 作为 basePATH 注入子进程 env：当前 PATH 缺哪个标准目录补哪个（`/opt/homebrew/bin`、`/opt/homebrew/sbin`、`/usr/local/bin`、`/usr/bin`、`/bin`、`/usr/sbin`、`/sbin`，补的目录按这个顺序插在后面第一个已有的标准目录之前），launchd 起的那一轮和菜单栏 app 起的那一轮（图形界面的 PATH 只有系统目录）找到的是同一批命令。**关键**：`exec.LookPath` 只读进程 ambient PATH、不读 `cmd.Env`，所以 runner 对裸命令（不含 `/`）**显式在 basePATH 各目录里查找二进制**再用绝对路径执行，使注入的 PATH 真正生效。二进制在 `~/.local/bin`/`~/.cargo/bin` 等**非标准目录**的源，recipe 用**绝对路径**（如 npm 步骤），不要依赖裸命令解析。argv 形式的命令找不到时记退出码 127、找到了不能执行时记 126（和 shell 的约定一致，shell 形式的来源本来就是这样），原因写进 stderr 尾部。
 2. **单实例锁**：state 目录下 `horae.lock`，`syscall.Flock(LOCK_EX|LOCK_NB)`；拿不到锁说明上一轮还在跑，本次以 `exit 0` 退出（不计为失败 run），不阻塞、不并发写 state。
 3. **超时 + 防交互挂起**：每 step `exec.CommandContext(ctx,…)` + `cmd.WaitDelay`；`cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}` 建进程组，超时 `syscall.Kill(-pgid, SIGKILL)` 整组杀（brew/npm 常 fork 孙进程）；`cmd.Stdin = nil`（exec 默认接 /dev/null）防更新器等 y/n 无限挂起；summary 标 `timeout`。
 4. **网络失败不算成功**：拉取失败计入 `last_status` 但不更新 `last_success_at`，下次到期自然重试。

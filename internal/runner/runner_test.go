@@ -119,11 +119,34 @@ func TestWhichFollowsTheRunnerRule(t *testing.T) {
 	}
 }
 
-func TestRunUnknownCommandFails(t *testing.T) {
-	r := ExecRunner{}
-	res := r.Run(context.Background(), recipe.Step{ID: "t", Command: []string{"definitely-not-a-real-binary-xyz"}}, time.Minute, "/usr/bin:/bin")
-	if res.Outcome != OutcomeFailure || !strings.Contains(res.Stderr, "找不到") {
-		t.Errorf("unknown command should fail with diagnostic, got %+v", res)
+// argv 命令找不到、找到了不能执行时按 shell 惯例记 127、126（和 shell 形式的来源一致），原因写进 stderr。
+func TestRunUnstartableCommandUsesShellExitCodes(t *testing.T) {
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "plain")
+	if err := os.WriteFile(plain, []byte("text"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	notExec := filepath.Join(dir, "notexec")
+	if err := os.WriteFile(notExec, []byte("\x00\x01binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name    string
+		command string
+		code    int
+		says    string
+	}{
+		{"bare name not on PATH", "definitely-not-a-real-binary-xyz", 127, "找不到"},
+		{"path that does not exist", filepath.Join(dir, "absent"), 127, "找不到"},
+		{"file without execute bit", plain, 126, "无法执行"},
+		{"directory", dir, 126, "无法执行"},
+		{"executable that is not a program", notExec, 126, "无法执行"},
+	}
+	for _, c := range cases {
+		res := ExecRunner{}.Run(context.Background(), recipe.Step{ID: "t", Command: []string{c.command}}, time.Minute, "/usr/bin:/bin")
+		if res.Outcome != OutcomeFailure || res.ExitCode != c.code || !strings.Contains(res.Stderr, c.says) {
+			t.Errorf("%s: got %+v, want failure %d mentioning %q", c.name, res, c.code, c.says)
+		}
 	}
 }
 
@@ -213,5 +236,33 @@ func TestCapBufferTruncates(t *testing.T) {
 	}
 	if !strings.HasSuffix(s, "6789ABCDEF") {
 		t.Errorf("should keep last 10 bytes, got %q", s)
+	}
+}
+
+// 运行来源的 PATH 总含标准目录，缺哪个补哪个：图形界面起的 app（PATH 只有系统目录）和 launchd 起的那一轮
+// 找到的是同一批命令。补的目录按标准顺序插在后面第一个已有的标准目录之前，原有目录的先后不动。
+func TestDefaultPATHFillsStandardDirs(t *testing.T) {
+	standard := "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+	cases := []struct{ name, ambient, want string }{
+		{"launchd, near empty", "", standard},
+		{"GUI app", "/usr/bin:/bin:/usr/sbin:/sbin", standard},
+		{"already complete", standard, standard},
+		{
+			"shell with user dirs and Homebrew, no /usr/local/bin",
+			"/Users/u/.cargo/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin",
+			"/Users/u/.cargo/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+		},
+		{
+			"Intel shell without Apple Silicon Homebrew",
+			"/usr/local/bin:/usr/bin:/bin",
+			"/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+		},
+		{"only custom dirs", "/custom/bin", "/custom/bin:" + standard},
+	}
+	for _, c := range cases {
+		t.Setenv("PATH", c.ambient)
+		if got := DefaultPATH(); got != c.want {
+			t.Errorf("%s: DefaultPATH() = %q, want %q", c.name, got, c.want)
+		}
 	}
 }

@@ -5,8 +5,9 @@
 # Fields: see docs/design.md. cadence / timeout use s/m/h/d/w (e.g. 3h, 1d, 7d).
 # `command` (argv array, no shell) and `shell` (for && / pipes) are mutually exclusive.
 # `enabled` defaults true; `env` adds / overrides environment variables.
-# Bare commands resolve against the injected PATH (includes /opt/homebrew/bin); for a
-# binary outside standard dirs, use an absolute path or set the step's env.PATH.
+# Bare commands resolve against the injected PATH (the standard dirs, /opt/homebrew/bin and
+# /usr/local/bin included); for a binary outside them, use an absolute path or set the
+# step's env.PATH.
 
 [defaults]
 timeout = "15m"

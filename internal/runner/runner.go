@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"horae/internal/recipe"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -57,7 +59,7 @@ func (r ExecRunner) Run(ctx context.Context, step recipe.Step, defaultTimeout ti
 
 	cmd, err := buildCommand(cctx, step, basePATH)
 	if err != nil {
-		return Result{Outcome: OutcomeFailure, ExitCode: -1, Stderr: err.Error()}
+		return Result{Outcome: OutcomeFailure, ExitCode: ExitNotFound, Stderr: err.Error()}
 	}
 	cmd.Env = buildEnv(basePATH, step.Env)
 	// 独立进程组，超时时整组先 SIGTERM 后 SIGKILL（brew/npm 会 fork 孙进程）。
@@ -76,7 +78,10 @@ func (r ExecRunner) Run(ctx context.Context, step recipe.Step, defaultTimeout ti
 	cmd.Stdout, cmd.Stderr = r.wrapOutput(step.ID, stdout, stderr)
 
 	start := time.Now()
-	err = cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return startFailure(cmd.Path, err, time.Since(start))
+	}
+	err = cmd.Wait()
 	elapsed := time.Since(start)
 	// 进程已回收：若优雅退出（SIGTERM 后自行收尾），停掉兜底 SIGKILL 定时器，
 	// 杜绝 grace 期满后向已被复用的 pgid 误发 SIGKILL。cmd.Wait 已等齐 Cancel goroutine，读 killTimer 安全。
@@ -100,6 +105,27 @@ func (r ExecRunner) Run(ctx context.Context, step recipe.Step, defaultTimeout ti
 	default:
 		res.Outcome = OutcomeSuccess
 		res.ExitCode = 0
+	}
+	return res
+}
+
+// 命令没能起来时按 shell 的约定（POSIX 2.8.2）记退出码，argv 形式和 shell 形式的来源写法一致，
+// 界面据此写“找不到命令”“命令无法执行”，而不是一个说明不了什么的 -1。
+const (
+	// ExitNotFound：找不到命令。
+	ExitNotFound = 127
+	// ExitCannotExecute：找到了但不能执行（没有执行权限、是目录、不是可执行格式）。
+	ExitCannotExecute = 126
+)
+
+// startFailure：子进程没起来。和 shell 一样，只有“文件不存在”算找不到，其余都算不能执行；
+// 系统给的原因写进 stderr，日志里看得到。
+func startFailure(bin string, err error, elapsed time.Duration) Result {
+	res := Result{Outcome: OutcomeFailure, Duration: elapsed}
+	if errors.Is(err, fs.ErrNotExist) {
+		res.ExitCode, res.Stderr = ExitNotFound, fmt.Sprintf("找不到命令 %q：%v", bin, err)
+	} else {
+		res.ExitCode, res.Stderr = ExitCannotExecute, fmt.Sprintf("无法执行命令 %q：%v", bin, err)
 	}
 	return res
 }
@@ -193,7 +219,7 @@ func buildCommand(cctx context.Context, step recipe.Step, basePATH string) (*exe
 	return exec.CommandContext(cctx, bin, step.Command[1:]...), nil
 }
 
-// buildEnv：继承当前环境，强制设 PATH（注入 Homebrew 路径），再叠加 step.Env。
+// buildEnv：继承当前环境，强制设 PATH（DefaultPATH 补齐过标准目录的 basePATH），再叠加 step.Env。
 func buildEnv(basePATH string, stepEnv map[string]string) []string {
 	env := os.Environ()
 	env = upsert(env, "PATH", basePATH)
@@ -214,17 +240,33 @@ func upsert(env []string, key, val string) []string {
 	return append(env, prefix+val)
 }
 
-// DefaultPATH：在当前 PATH 前置 Homebrew 路径（launchd 下 PATH 近乎空的兜底）。
-func DefaultPATH() string {
-	brew := "/opt/homebrew/bin:/opt/homebrew/sbin"
-	cur := os.Getenv("PATH")
-	if cur == "" {
-		return brew + ":/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+// standardDirs：运行来源时 PATH 里一定要有的目录，顺序同 deploy/com.user.horae.plist：
+// Homebrew（Apple Silicon 的 /opt/homebrew、Intel 的 /usr/local）在系统目录之前。
+var standardDirs = []string{"/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}
+
+// DefaultPATH：当前 PATH 补齐标准目录。launchd 起的那一轮 PATH 近乎空，图形界面起的 app 只有系统目录，
+// 补齐以后谁起的进程找到的都是同一批命令。
+func DefaultPATH() string { return withStandardDirs(os.Getenv("PATH")) }
+
+// withStandardDirs 缺哪个补哪个：补的目录插在它后面第一个已有的标准目录之前，后面一个都没有时接在末尾，
+// 原有目录的先后不动（用户自己前置的目录仍然优先）。从后往前补，“已有”就包括刚补上的。
+func withStandardDirs(path string) string {
+	dirs := filepath.SplitList(path)
+	for i := len(standardDirs) - 1; i >= 0; i-- {
+		dir := standardDirs[i]
+		if slices.Contains(dirs, dir) {
+			continue
+		}
+		at := len(dirs)
+		for _, next := range standardDirs[i+1:] {
+			if j := slices.Index(dirs, next); j >= 0 {
+				at = j
+				break
+			}
+		}
+		dirs = slices.Insert(dirs, at, dir)
 	}
-	if strings.Contains(cur, "/opt/homebrew/bin") {
-		return cur
-	}
-	return brew + ":" + cur
+	return strings.Join(dirs, string(filepath.ListSeparator))
 }
 
 // Which 按执行 step 时找命令的规则找 name：裸命令在 basePATH 各目录里找，带路径分隔符的直接看能不能执行。

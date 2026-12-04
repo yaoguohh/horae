@@ -132,7 +132,7 @@ The recipe lives at `~/.config/horae/recipes.toml` (`$XDG_CONFIG_HOME` respected
 | `[[step]].env` | Add / override environment variables (e.g. inject PATH) |
 | `[[step]].enabled` | `false` = never run (placeholder); defaults `true` |
 
-**PATH note:** launchd runs with a near-empty PATH. horae prepends `/opt/homebrew/bin` and resolves bare commands against the injected PATH. If a binary lives outside standard dirs (e.g. `~/.local/bin`, `~/.cargo/bin`), use an absolute path or set the step's `env.PATH`.
+**PATH note:** launchd runs with a near-empty PATH, and a run started from the menu bar app only has the system dirs. horae fills in whichever standard dirs are missing (`/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) and resolves bare commands against that PATH. If a binary lives outside standard dirs (e.g. `~/.local/bin`, `~/.cargo/bin`), use an absolute path or set the step's `env.PATH`.
 
 | Purpose | Path |
 |---|---|
