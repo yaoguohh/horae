@@ -30,6 +30,8 @@ enum Theme {
         static let bad = Color(light: .hex(0xB23A30), dark: .hex(0xE5837A))
         /// 日志里展开的失败输出的底。
         static let badTint = Color(light: .rgb(178, 58, 48, 0.05), dark: .rgb(229, 131, 122, 0.08))
+        /// 日志里展开的“失败，已容忍”的输出的底：同一种块，不带红，它不算未成功。
+        static let plainTint = Color(light: .black(0.04), dark: .white(0.05))
         /// 弹出菜单的底与外沿。
         static let menu = Color(light: .rgb(250, 250, 251, 0.98), dark: .rgb(48, 48, 52, 0.98))
         static let edge = Color(light: .black(0.16), dark: .white(0.18))

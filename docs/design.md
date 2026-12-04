@@ -152,6 +152,7 @@ enabled = false                   # 以后想加只改这一行
 | `timeout` | `[[step]]` | duration 字符串 | 否 | 覆盖 defaults.timeout |
 | `env` | `[[step]]` | table(string→string) | 否 | 追加/覆盖该 step 的环境变量 |
 | `enabled` | `[[step]]` | bool | 否(默认 true) | false = 永不跑（保留配置占位） |
+| `allow_failure` | `[[step]]` | bool | 否(默认 false) | true = 退出码非 0 也算这一轮做完了：照常记下退出码和输出，按成功记 state、不算未成功、不按失败通知，日志里标 `tolerated`。超时、命令找不到或不能执行（退出码 127、126）不在此列：那是来源配坏了，照常算失败、进“需要处理”、发通知。用来代替命令末尾的 `\|\| true`（那样失败时的输出不进日志） |
 
 duration 字符串支持 `s/m/h/d/w`（`time.ParseDuration` 原生支持到 `h`，`d`/`w` 由约 15 行自定义解析器在其上扩展，保持 stdlib-only）。
 
@@ -177,7 +178,7 @@ last_duration   = "4m15s"
 last_status     = "success"
 ```
 
-**关键设计**：`last_success_at` 同时是 cadence 判定依据（§9）和 status 展示数据。网络失败/超时**只更新** `last_attempt_at` 与 `last_status`，**不更新** `last_success_at`——所以下次到期仍会自然重试。单实例锁保证无并发写，整文件 read-modify-write 即可。
+**关键设计**：`last_success_at` 同时是 cadence 判定依据（§9）和 status 展示数据。网络失败/超时**只更新** `last_attempt_at` 与 `last_status`，**不更新** `last_success_at`——所以下次到期仍会自然重试。设了 `allow_failure` 的 step 退出码非 0（127、126 除外）时按成功记（`last_status = "success"`、更新 `last_success_at`），`last_exit_code` 照记实际的退出码。`failure_streak` 记连续未成功（失败或超时）的次数，成功清零，为 0 时不写；第一次未成功后的重试靠它判断（见 §9），`status --json` 原样带出，连续失败的次数只有这一份。单实例锁保证无并发写，整文件 read-modify-write 即可。
 
 状态存储用 **TOML 单文件**（非 sqlite）：记录数极少、人类可直接读、可 grep、零额外依赖（sqlite 的 CGo 驱动会破坏单静态二进制，纯 Go 驱动对此场景过重）。
 
@@ -193,6 +194,7 @@ last_status     = "success"
 | `horae run --force` | 跑所有 enabled step（忽略 cadence） |
 | `horae run --dry-run` | 只打印"本次会跑哪些 / 跳过哪些及原因"，不执行 |
 | `horae status` | 渲染每个 step 的上次结果 + 距下次到期 |
+| `horae status --json` | 菜单栏 app 的主数据源：`paused`、`paused_until`，每个来源的 `id`、`label`、`enabled`、`status`、`last_success_at`、`last_duration`、`last_exit_code`、`failure_streak`、`next_due_at`、`due`。`failure_streak` 是 state 里的连续未成功次数（§7），没失败过是 0；app 的“连续 N 次”读它，不翻日志去数（日志只留 14 天） |
 | `horae --config <path>` | 覆盖 recipe 路径（全局 flag） |
 | `horae config list` / `add` / `remove <id>` | 菜单栏 app 读写 recipe 的接口：列出 step（JSON）、从 stdin 读一个 step JSON 写入、删除 |
 | `horae config which <命令名或 $HOME/路径...>` | 按运行 step 时的 PATH 找命令，输出 `{参数: 路径或 null}`；app 用它判断预设要的命令在不在这台 Mac 上 |
@@ -255,6 +257,7 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 ### cadence 判定与补跑
 
 - launchd 每 1h 唤起一次 `horae run`；工具对每个 step 比较 `now - last_success_at >= cadence` 才跑。`cadence=6h` 的源即使每小时被戳也只 6h 跑一次。
+- **失败后先重试一次，再按 cadence 退避**：第一次未成功（`failure_streak` 为 1）时立即到期，下一次检查重试一次，网络抖动这类一次性故障不用等一个周期；还不成功就按 cadence 退避，距上次尝试满 cadence 才再试，持续失败的源不会每次检查都重跑、刷屏通知。等着重试的那一次没有确定的到期时刻（取决于下一次检查），`status --json` 不给 `next_due_at`、`due` 为 true。没记连续次数的旧 state 直接按 cadence 退避。
 - **补跑不依赖 launchd**：判定基于"距上次成功多久"而非"某绝对时刻是否到过"，所以机器睡眠/关机错过后，开机下次唤起时所有 overdue step 自动补跑。（已知 launchd 局限：`StartInterval` 睡眠错过直接丢、关机两种 key 都不补——正因如此把补跑放进工具的 cadence 判定。）
 - launchd 频率（1h）设得略密于最短 cadence（6h），保证睡醒后及时补跑，又不会真的高频跑实际更新。
 
@@ -267,7 +270,7 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 1. **PATH 注入与裸命令解析**：launchd 下环境近乎空（`brew: command not found` 经典坑）。plist `EnvironmentVariables` 设 PATH；工具用 `DefaultPATH()` 作为 basePATH 注入子进程 env：当前 PATH 缺哪个标准目录补哪个（`/opt/homebrew/bin`、`/opt/homebrew/sbin`、`/usr/local/bin`、`/usr/bin`、`/bin`、`/usr/sbin`、`/sbin`，补的目录按这个顺序插在后面第一个已有的标准目录之前），launchd 起的那一轮和菜单栏 app 起的那一轮（图形界面的 PATH 只有系统目录）找到的是同一批命令。**关键**：`exec.LookPath` 只读进程 ambient PATH、不读 `cmd.Env`，所以 runner 对裸命令（不含 `/`）**显式在 basePATH 各目录里查找二进制**再用绝对路径执行，使注入的 PATH 真正生效。二进制在 `~/.local/bin`/`~/.cargo/bin` 等**非标准目录**的源，recipe 用**绝对路径**（如 npm 步骤），不要依赖裸命令解析。argv 形式的命令找不到时记退出码 127、找到了不能执行时记 126（和 shell 的约定一致，shell 形式的来源本来就是这样），原因写进 stderr 尾部。
 2. **单实例锁**：state 目录下 `horae.lock`，`syscall.Flock(LOCK_EX|LOCK_NB)`；拿不到锁说明上一轮还在跑，本次以 `exit 0` 退出（不计为失败 run），不阻塞、不并发写 state。
 3. **超时 + 防交互挂起**：每 step `exec.CommandContext(ctx,…)` + `cmd.WaitDelay`；`cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}` 建进程组，超时 `syscall.Kill(-pgid, SIGKILL)` 整组杀（brew/npm 常 fork 孙进程）；`cmd.Stdin = nil`（exec 默认接 /dev/null）防更新器等 y/n 无限挂起；summary 标 `timeout`。
-4. **网络失败不算成功**：拉取失败计入 `last_status` 但不更新 `last_success_at`，下次到期自然重试。
+4. **网络失败不算成功**：拉取失败计入 `last_status` 但不更新 `last_success_at`；下一次检查重试一次，再不成功按 cadence 退避（§9）。
 5. **keep-going**：单个 step 失败不中断整体，全部跑完后聚合 summary。
 
 ---
@@ -285,7 +288,7 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 | 从不 | 不发 |
 
 - 每 5 分钟一次的检查没有到期来源时也会写 `last-run.json`（`ran == 0`），这种轮次哪一档都不发。
-- 标题与弹窗头部同一套说法（“更新完成”“npm 全局包更新超时”“2 项需要处理”“Rust 工具链已恢复”），正文每项一行“来源 状态 · 耗时”。来源在这一轮之前的最后一条日志未成功、这一轮成功，就算已恢复。
+- 标题与弹窗头部同一套说法（“更新完成”“npm 全局包更新超时”“2 项需要处理”“Rust 工具链已恢复”），正文每项一行“来源 状态 · 耗时”。设了 `allow_failure` 的来源退出码非 0（127、126 除外）算成功：不触发“仅未成功时”，正文那一项写“失败，已容忍”。来源在这一轮之前的最后一条日志未成功、这一轮成功，就算已恢复。
 - 有未成功时出声；更新成功和恢复不出声。弹窗开着时通知只进通知中心，不弹横幅、不出声。
 - 旧配置 `[defaults]` 里的 `notify` 不再生效：引擎读配置时忽略它，不报错。
 - 点通知打开弹窗；点“查看日志”打开日志页，展开这一轮里第一个未成功来源的记录（都成功时是第一项）。

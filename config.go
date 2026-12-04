@@ -22,6 +22,8 @@ type configStep struct {
 	Timeout string            `json:"timeout,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
 	Enabled *bool             `json:"enabled,omitempty"`
+	// AllowFailure 要在 list 里读得到：app 改周期时拿 list 的完整定义写回，漏了它就把容忍失败丢了。
+	AllowFailure bool `json:"allow_failure,omitempty"`
 }
 
 // cmdConfig：菜单栏 app 读写 recipe 的接口(方案甲：recipe.toml 是唯一配置)。
@@ -162,7 +164,7 @@ func expandHome(arg string) (string, bool) {
 func toConfigStep(s recipe.Step) configStep {
 	cs := configStep{
 		ID: s.ID, Label: s.Label, Cadence: durStr(s.Cadence),
-		Command: s.Command, Shell: s.Shell, Env: s.Env, Enabled: s.Enabled,
+		Command: s.Command, Shell: s.Shell, Env: s.Env, Enabled: s.Enabled, AllowFailure: s.AllowFailure,
 	}
 	if s.Timeout.Std() > 0 {
 		cs.Timeout = durStr(s.Timeout)
@@ -185,7 +187,7 @@ func (cs configStep) toStep() (recipe.Step, error) {
 	}
 	step := recipe.Step{
 		ID: cs.ID, Label: cs.Label, Cadence: recipe.Duration(cad),
-		Command: cs.Command, Shell: cs.Shell, Env: cs.Env, Enabled: cs.Enabled,
+		Command: cs.Command, Shell: cs.Shell, Env: cs.Env, Enabled: cs.Enabled, AllowFailure: cs.AllowFailure,
 	}
 	if cs.Timeout != "" {
 		to, err := recipe.ParseDuration(cs.Timeout)

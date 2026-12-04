@@ -89,6 +89,19 @@ func TestConfigAddCreatesMissingRecipe(t *testing.T) {
 	}
 }
 
+// app 改周期时用 config list 读到的完整定义 upsert：allow_failure 要在 list 里读得到、add 时写得回去。
+func TestConfigRoundTripsAllowFailure(t *testing.T) {
+	isolate(t)
+	step := `{"id":"homebrew-cask","cadence":"1d","shell":"brew upgrade --cask","allow_failure":true}`
+	if _, code := capture(t, step, func() int { return cmdConfig([]string{"add"}) }); code != 0 {
+		t.Fatalf("config add exit = %d, want 0", code)
+	}
+	out, code := capture(t, "", func() int { return cmdConfig([]string{"list"}) })
+	if code != 0 || !strings.Contains(out, `"allow_failure": true`) {
+		t.Errorf("config list = %q (exit %d), want allow_failure true", out, code)
+	}
+}
+
 // writeExec 写一个可执行的空脚本，目录不存在时一并建好。
 func writeExec(t *testing.T, path string, mode os.FileMode) {
 	t.Helper()

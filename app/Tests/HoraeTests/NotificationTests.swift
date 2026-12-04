@@ -97,6 +97,20 @@ struct RunNoticeTextTests {
 struct RecoveredNoticeTests {
     private let round = lastRun([stepReport("brew", label: "Homebrew"), stepReport("rustup", label: "Rust 工具链", duration: "1m3s")])
 
+    // 容忍下来的失败算成功：“仅未成功时”不发；“每次更新后”照常发，正文那一项写“失败，已容忍”，和日志同一句。
+    @Test func toleratedFailureIsNotAFailure() {
+        var cask = stepReport("homebrew-cask", label: "Homebrew Cask", duration: "2m31s")
+        cask.tolerated = true
+        cask.exitCode = 1
+        let lr = lastRun([stepReport("brew", label: "Homebrew"), cask])
+        #expect(RunNotice(lr, policy: .unsuccessful) == nil)
+        let notice = RunNotice(lr, policy: .everyRound)
+        #expect(notice?.title == "更新完成")
+        #expect(notice?.alerting == false)
+        #expect(notice?.body == "Homebrew 成功 · 48 秒\nHomebrew Cask \(Board.toleratedWord) · 2 分 31 秒")
+        #expect(Board.toleratedWord == "失败，已容忍")
+    }
+
     @Test func recoveryTitleMatchesTheHeader() {
         let n = RunNotice(round, policy: .everyRound, recovered: ["rustup"])
         #expect(n?.title == "Rust 工具链已恢复")

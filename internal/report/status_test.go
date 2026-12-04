@@ -1,9 +1,11 @@
 package report
 
 import (
+	"encoding/json"
 	"horae/internal/control"
 	"horae/internal/recipe"
 	"horae/internal/state"
+	"strings"
 	"testing"
 	"time"
 )
@@ -43,5 +45,24 @@ func TestBuildStatusReflectsStateAndPause(t *testing.T) {
 	}
 	if pipx.Due {
 		t.Error("disabled source should not be marked due")
+	}
+}
+
+// 连续未成功次数只有引擎 state 这一份：status --json 原样带出，app 的“连续 N 次”读它，不翻日志去数
+// （日志只留 14 天，每周的来源连续失败三周就数不全）。没有失败过的来源是 0，键照样写出。
+func TestBuildStatusCarriesTheFailureStreak(t *testing.T) {
+	now := time.Date(2026, 6, 12, 12, 0, 0, 0, time.UTC)
+	rec := recipe.Recipe{Steps: []recipe.Step{{ID: "rustup", Cadence: dur6h()}, {ID: "brew", Cadence: dur6h()}}}
+	st := state.State{"rustup": {LastAttemptAt: now.Add(-time.Hour), LastStatus: state.StatusFailure, LastExitCode: 1, FailureStreak: 3}}
+	view := BuildStatus(rec, st, control.Pause{}, now)
+	if view.Sources[0].FailureStreak != 3 || view.Sources[1].FailureStreak != 0 {
+		t.Errorf("failure streaks = %d, %d; want 3, 0", view.Sources[0].FailureStreak, view.Sources[1].FailureStreak)
+	}
+	data, err := json.Marshal(view.Sources[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"failure_streak":0`) {
+		t.Errorf("status JSON lacks failure_streak: %s", data)
 	}
 }

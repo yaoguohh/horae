@@ -8,11 +8,13 @@ import (
 
 // StepReport 是单个执行过的 step 的结果(跳过的 step 不入此列表)。
 type StepReport struct {
-	ID         string `json:"id"`
-	Label      string `json:"label"`
-	Status     string `json:"status"`
-	ExitCode   int    `json:"exit_code"`
-	Duration   string `json:"duration"`
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Status   string `json:"status"`
+	ExitCode int    `json:"exit_code"`
+	Duration string `json:"duration"`
+	// Tolerated：退出码非 0（127、126 除外），但来源设了 allow_failure，算成功（Status 为 success）。
+	Tolerated  bool   `json:"tolerated,omitempty"`
 	OutputTail string `json:"output_tail,omitempty"`
 }
 
@@ -61,6 +63,7 @@ func Build(results []orchestrator.StepResult, now time.Time) LastRun {
 			Status:     string(r.Status),
 			ExitCode:   r.ExitCode,
 			Duration:   r.Duration.Round(time.Second).String(),
+			Tolerated:  r.Tolerated,
 			OutputTail: r.StderrTail,
 		})
 	}

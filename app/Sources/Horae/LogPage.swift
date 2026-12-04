@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// 运行日志：保留期（近 14 天）内的执行按天分组，每条是品牌图标、时刻、名称、时长。未成功的条目可以展开看输出，
-/// 带“重试”和“拷贝输出”；右上角可以只看未成功、打开日志文件夹。
+/// 带“重试”和“拷贝输出”；容忍下来的失败（allow_failure）写“失败，已容忍”，也能展开看输出，只带“拷贝输出”。
+/// 右上角可以只看未成功、打开日志文件夹。
 struct LogPage: View {
     @EnvironmentObject var store: Store
     /// 打开时滚到并展开的记录；没有时展开最新一条未成功的。
@@ -42,7 +43,7 @@ struct LogPage: View {
                                     expanded = entry.id == open ? nil : entry.id
                                 }
                                 .id(entry.id)
-                                if entry.id == open, entry.isUnsuccessful {
+                                if entry.id == open, entry.hasOutput {
                                     LogDetail(entry: entry, board: board).id(LogDetail.scrollID(entry.id))
                                 }
                             }
@@ -56,7 +57,7 @@ struct LogPage: View {
                     guard let focus else { return }
                     // 只滚到刚好看得见：展开的输出整段露出来，上面同一轮的记录尽量留在视野里。
                     // 等第一次布局完成再滚，否则目标还没有位置。
-                    let target = board.log.first { $0.id == focus }?.isUnsuccessful == true ? LogDetail.scrollID(focus) : focus
+                    let target = board.log.first { $0.id == focus }?.hasOutput == true ? LogDetail.scrollID(focus) : focus
                     DispatchQueue.main.async { proxy.scrollTo(target) }
                 }
             }
@@ -84,6 +85,7 @@ struct LogPage: View {
 }
 
 /// 一条记录：品牌图标、时刻、名称，右侧是时长；未成功的右侧是小红点、“失败”或“超时”和时长，整行可点开。
+/// 容忍下来的失败右侧是次要色的“失败，已容忍”和时长，不带红点，也能点开。
 /// 时长一列上下同为次要色，红色只给小红点和那两个字。
 private struct LogRow: View {
     let entry: LogEntry
@@ -92,7 +94,7 @@ private struct LogRow: View {
     let toggle: () -> Void
 
     var body: some View {
-        if entry.isUnsuccessful {
+        if entry.hasOutput {
             Button(action: toggle) { content }
                 .buttonStyle(RowButtonStyle())
                 .accessibilityHint(open ? "收起输出" : "展开输出")
@@ -138,6 +140,11 @@ private struct LogRow: View {
                 .foregroundStyle(Theme.Palette.bad)
                 duration
             }
+        } else if entry.tolerated {
+            HStack(spacing: Theme.Space.column) {
+                Text(Board.toleratedWord).foregroundStyle(Theme.Palette.dim)
+                duration
+            }
         } else {
             duration
         }
@@ -145,6 +152,7 @@ private struct LogRow: View {
 }
 
 /// 展开的失败输出：一句原因与用时，输出全文（可选中），“重试”与“拷贝输出”；重试没能起来时按钮旁写原因。
+/// 容忍下来的失败算成功，不给“重试”，底也不带红。
 private struct LogDetail: View {
     @EnvironmentObject var store: Store
     let entry: LogEntry
@@ -175,9 +183,11 @@ private struct LogDetail: View {
             .padding(.top, Theme.Space.detailOutputTop)
             .padding(.bottom, Theme.Space.detailOutputBottom)
             HStack(spacing: Theme.Space.detailActionsGap) {
-                Button("重试") { store.run(entry.source, action: "重试") }
-                    .disabled(!canRetry)
-                    .help(retryHelp)
+                if entry.isUnsuccessful {
+                    Button("重试") { store.run(entry.source, action: "重试") }
+                        .disabled(!canRetry)
+                        .help(retryHelp)
+                }
                 Button { copy(output) } label: { SteadyText(copied ? "已拷贝" : "拷贝输出", among: ["拷贝输出", "已拷贝"]) }
                     .disabled(output.isEmpty)
                 if let problem = board.problem(.source(entry.source)) {
@@ -194,7 +204,8 @@ private struct LogDetail: View {
         .padding(.vertical, Theme.Space.detailPadV)
         .padding(.horizontal, Theme.Space.detailPadH)
         .background(
-            RoundedRectangle(cornerRadius: Theme.Radius.detail, style: .continuous).fill(Theme.Palette.badTint)
+            RoundedRectangle(cornerRadius: Theme.Radius.detail, style: .continuous)
+                .fill(entry.isUnsuccessful ? Theme.Palette.badTint : Theme.Palette.plainTint)
         )
         .padding(.leading, Theme.Space.textIndent)
         .padding(.trailing, Theme.Space.rowInset)

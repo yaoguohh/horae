@@ -30,9 +30,12 @@ struct PresetShelf {
         return parts.joined(separator: "，")
     }
 
-    /// 去掉首尾空白、连续空白压成一个：只是排版不同的同一条命令算相同。
+    /// 去掉首尾空白、连续空白压成一个：只是排版不同的同一条命令算相同。末尾的 || true 只管失败算不算数
+    /// （预设用 allow_failure 表达），不改变更新的是什么，也去掉。
     static func normalized(_ command: String) -> String {
-        command.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        var words = command.split(whereSeparator: \.isWhitespace).map(String.init)
+        if words.suffix(2) == ["||", "true"] { words.removeLast(2) }
+        return words.joined(separator: " ")
     }
 }
 

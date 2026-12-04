@@ -26,7 +26,7 @@
 - **声明式 recipe** —— 每个更新源是 `recipes.toml` 里的一个 `[[step]]`（command 或 shell、cadence、timeout、env）。
 - **单 launchd 触发器** —— 一个 LaunchAgent 每小时唤起；每个源按自己的 `cadence` 运行（anacron 式）。
 - **睡眠 / 关机补跑** —— 是否到期看"距上次成功多久"，错过的源开机后自动补跑，不依赖 launchd 自身的补跑。
-- **失败退避** —— 持续失败的源按 cadence 重试，而非每次都跑（不刷屏通知）。
+- **失败重试与退避** —— 失败后下一次检查重试一次；还不成功就按 cadence 重试，而非每次都跑（不刷屏通知）。
 - **安全的子进程执行** —— 每步超时、整进程组 kill（交互式更新器不会卡死）、有界输出捕获。
 - **统一可观测性** —— `status` 看每源状态，按天的结构化日志，失败带 stderr 尾部。
 - **原生通知** —— 由菜单栏 app 发 macOS 通知，在设置里选“每次更新后”“仅未成功时”（默认）或“从不”；未成功的出声，成功的不出声。
@@ -49,7 +49,7 @@ make install   # 编译二进制 → ~/.local/bin，生成并加载 LaunchAgent
 
 `make install` 会把你的 `$HOME` 代入 LaunchAgent plist，因此对任何用户都适用。
 
-- 停止调度：`launchctl bootout gui/$(id -u)/com.user.horae`
+- 停止调度：`launchctl bootout gui/$(id -u)/com.user.horae`（菜单栏 app 会写“自动更新已停止”；重新 `make install` 恢复）
 - 彻底卸载：`make uninstall`
 
 ## 菜单栏 app
@@ -131,6 +131,7 @@ recipe 位于 `~/.config/horae/recipes.toml`（支持 `$XDG_CONFIG_HOME`）。
 | `[[step]].timeout` | 覆盖默认超时 |
 | `[[step]].env` | 追加 / 覆盖环境变量（如注入 PATH） |
 | `[[step]].enabled` | `false` = 永不跑（占位）；缺省 `true` |
+| `[[step]].allow_failure` | `true` = 退出码非 0 也算这一轮做完了：照常记下输出，不算未成功、不发失败通知，日志里写“失败，已容忍”。超时、命令找不到或不能执行（退出码 127、126）照常算未成功；缺省 `false` |
 
 **PATH 说明：** launchd 下 PATH 近乎空，菜单栏 app 起的那一轮只有系统目录。horae 运行来源时把 PATH 补齐标准目录（`/opt/homebrew/bin`、`/opt/homebrew/sbin`、`/usr/local/bin`、`/usr/bin`、`/bin`、`/usr/sbin`、`/sbin`，缺哪个补哪个），并按这个 PATH 解析裸命令。二进制在标准目录外（如 `~/.local/bin`、`~/.cargo/bin`）时，用绝对路径或给 step 设 `env.PATH`。
 

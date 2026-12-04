@@ -19,12 +19,14 @@ func logEntry(_ id: String, status: String = "success", minutesAgo: Double = 30)
 func makeBoard(
     engine: EngineState = .ready, sources: [Source] = [], current: Current? = nil, queued: Set<String> = [],
     paused: Bool = false, pausedUntil: Date? = nil, lastRun: LastRun? = nil, log: [LogEntry] = [],
-    runAllPending: Bool = false, problems: [ActionTarget: ActionFailure] = [:], stepsRead: Bool = true, logRead: Bool = true
+    runAllPending: Bool = false, problems: [ActionTarget: ActionFailure] = [:], stepsRead: Bool = true, logRead: Bool = true,
+    background: Background = .loaded, awakeSince: Date? = nil, checkInterval: TimeInterval = 300
 ) -> Board {
     Board(
         now: fixedNow, engine: engine, sources: sources, current: current, queued: queued, paused: paused,
         pausedUntil: pausedUntil, lastRun: lastRun, steps: [:], stepsRead: stepsRead, log: log, logRead: logRead,
-        runAllPending: runAllPending, problems: problems
+        runAllPending: runAllPending, problems: problems, background: background, awakeSince: awakeSince,
+        checkInterval: checkInterval
     )
 }
 
@@ -301,16 +303,27 @@ struct FailureReasonTests {
         #expect(longer.reasonText == "1 小时 02 分后被终止")
     }
 
-    // 连续两次以上未成功时写次数，具体时刻留在日志里；数到一次成功或日志的头为止。
+    // 连续两次以上未成功时写次数，具体时刻留在日志里。次数是引擎 state 记的（status 的 failure_streak），
+    // 不翻日志：日志只留 14 天，每周的来源连续失败三周时日志里只剩两次。
     @Test func repeatedFailuresAreCounted() {
-        let log = [logEntry("a", status: "failure", minutesAgo: 30), logEntry("b", status: "failure", minutesAgo: 60),
-                   logEntry("a", status: "timeout", minutesAgo: 600), logEntry("a", minutesAgo: 1200),
-                   logEntry("a", status: "failure", minutesAgo: 2000)]
-        let b = makeBoard(sources: [failing("a", exit: 127)], log: log)
-        #expect(b.failureStreak(of: "a") == 2)
-        #expect(b.failureLine(of: b.sources[0]).text == "找不到命令 · 连续 2 次 · 最早 15:00 自动重试")
-        #expect(b.verdict(at: fixedNow).subtitle == "找不到命令，连续 2 次")
+        var weekly = failing("a", exit: 127)
+        weekly.failureStreak = 3
+        let log = [logEntry("a", status: "failure", minutesAgo: 30), logEntry("a", status: "failure", minutesAgo: 7 * 1440)]
+        let b = makeBoard(sources: [weekly], log: log)
+        #expect(b.failureLine(of: b.sources[0]).text == "找不到命令 · 连续 3 次 · 最早 15:00 自动重试")
+        #expect(b.verdict(at: fixedNow).subtitle == "找不到命令，连续 3 次")
         #expect(b.verdict(at: fixedNow).hint == "退出码 127")
+    }
+
+    // 只失败过一次（重试前），或引擎较旧、status 里没有这个数时，写那次运行的时刻。
+    @Test func aSingleOrUncountedFailureNamesItsTime() {
+        var once = failing("a", exit: 1)
+        once.failureStreak = 1
+        let log = [logEntry("a", status: "failure", minutesAgo: 30), logEntry("a", status: "failure", minutesAgo: 60)]
+        #expect(makeBoard(sources: [once], log: log).failureLine(of: once).when == "13:30")
+        let older = failing("a", exit: 1)
+        #expect(older.failureStreak == nil)
+        #expect(makeBoard(sources: [older], log: log).failureLine(of: older).when == "13:30")
     }
 
     // 头部动作没做成时补充换成那句话，退出码不再跟着。
@@ -444,5 +457,161 @@ struct ShortcutTests {
         #expect(!Board.HeaderAction.installGuide.runsSources)
         #expect(!Board.HeaderAction.openRecipe.runsSources)
         #expect(!Board.HeaderAction.addSource.runsSources)
+    }
+}
+
+struct BackgroundTests {
+    private let failed = source("rustup", status: "failure", due: false)
+
+    // 系统设置里关掉是 requiresApproval；launchctl print 退出 0 是加载着、113 是没有；起不来时不下结论。
+    @Test func probeResultsReadAsBackgroundStates() {
+        #expect(Background(switchedOff: true, loaded: true) == .disabled)
+        #expect(Background(switchedOff: true, loaded: nil) == .disabled)
+        #expect(Background(switchedOff: false, loaded: true) == .loaded)
+        #expect(Background(switchedOff: false, loaded: false) == .unloaded)
+        #expect(Background(switchedOff: false, loaded: nil) == .unknown)
+    }
+
+    @Test func switchedOffSendsToSystemSettings() {
+        let b = makeBoard(sources: [source("brew"), failed], background: .disabled)
+        #expect(b.verdict(at: fixedNow).title == "自动更新已停止")
+        #expect(b.verdict(at: fixedNow).subtitle == "后台任务已关闭，手动更新不受影响")
+        #expect(b.headerAction == .openLoginItems)
+        #expect(Board.HeaderAction.openLoginItems.title == "打开系统设置")
+        #expect(!Board.HeaderAction.openLoginItems.runsSources)
+        #expect(b.overall == .attention)
+    }
+
+    @Test func notLoadedSendsToTheInstallGuide() {
+        let b = makeBoard(sources: [source("brew")], background: .unloaded)
+        #expect(b.verdict(at: fixedNow).title == "自动更新已停止")
+        #expect(b.verdict(at: fixedNow).subtitle == "后台任务没有加载，手动更新不受影响")
+        #expect(b.headerAction == .installGuide)
+        #expect(b.overall == .attention)
+    }
+
+    // 停了就不会自动运行：“下次最早”和无限期暂停一样不写不会兑现的时刻，失败行也不说会自动重试。
+    @Test func stoppedSourcesWillNotRunOnTheirOwn() {
+        let b = makeBoard(sources: [source("brew"), source("npm", due: true), failed], paused: true,
+                          pausedUntil: fixedNow.addingTimeInterval(3600), background: .disabled)
+        #expect(b.sources.map(b.nextText(of:)) == ["已停止", "已停止", "已停止"])
+        #expect(b.failureLine(of: failed).retry == "不会自动重试")
+        #expect(makeBoard(sources: [source("brew", enabled: false)], background: .disabled).nextText(of: source("brew", enabled: false)) == "已停用")
+    }
+
+    // 优先级：正在更新 > 自动更新已停止 > 自动检查很久没有运行 > 有未成功 > 已暂停。
+    @Test func stoppedRanksAfterRunningAndBeforeFailures() {
+        let runningBoard = makeBoard(sources: [source("brew"), failed], current: running("brew"), background: .disabled)
+        #expect(runningBoard.verdict(at: fixedNow).title == "正在更新 brew")
+        #expect(runningBoard.overall == .running)
+        let paused = makeBoard(sources: [source("brew")], paused: true, background: .unloaded)
+        #expect(paused.verdict(at: fixedNow).title == "自动更新已停止")
+        #expect(paused.footerPauseNote == "已暂停")
+    }
+
+    @Test func unknownBackgroundClaimsNothing() {
+        let b = makeBoard(sources: [source("brew")], lastRun: lastRun([stepReport("brew")], finishedAt: fixedNow.addingTimeInterval(-120)),
+                          background: .unknown)
+        #expect(b.verdict(at: fixedNow).title == "全部正常")
+        #expect(b.headerAction == .runAll(enabled: true))
+    }
+
+    // 只有表里有来源时才说：没有来源时头部的去路是添加来源。
+    @Test func noSourcesStillGoesToAdding() {
+        let b = makeBoard(background: .disabled)
+        #expect(b.verdict(at: fixedNow).title == "还没有来源")
+        #expect(b.headerAction == .addSource)
+    }
+}
+
+struct CheckSilenceTests {
+    private func checked(minutesAgo: Double) -> LastRun {
+        lastRun([], skipped: 3, finishedAt: fixedNow.addingTimeInterval(-minutesAgo * 60))
+    }
+
+    // 醒着超过 3 个检查间隔（plist 是每 5 分钟时为 15 分钟）没有一次检查写下 last-run，才说自动检查停了。
+    @Test func silenceAfterThreeMissedChecks() {
+        let b = makeBoard(sources: [source("brew")], lastRun: checked(minutesAgo: 20), awakeSince: fixedNow.addingTimeInterval(-7200))
+        #expect(b.checkSilence.map { Int($0.rounded()) } == 20 * 60)
+        #expect(b.verdict(at: fixedNow).title == "自动检查已 20 分钟没有运行")
+        #expect(b.verdict(at: fixedNow).subtitle == "最近一次检查 13:40，手动更新不受影响")
+        #expect(b.overall == .attention)
+        #expect(b.headerAction == .runAll(enabled: true))
+        let quiet = makeBoard(sources: [source("brew")], lastRun: checked(minutesAgo: 15), awakeSince: fixedNow.addingTimeInterval(-7200))
+        #expect(quiet.checkSilence == nil)
+    }
+
+    // 睡眠期间 launchd 不起检查：从最近一次醒来算起；正睡下去、还不知道醒来时刻时不下结论。
+    @Test func sleepDoesNotCount() {
+        let woke = makeBoard(sources: [source("brew")], lastRun: checked(minutesAgo: 600), awakeSince: fixedNow.addingTimeInterval(-600))
+        #expect(woke.checkSilence == nil)
+        let asleep = makeBoard(sources: [source("brew")], lastRun: checked(minutesAgo: 600), awakeSince: nil)
+        #expect(asleep.checkSilence == nil)
+        // 醒来 20 分钟仍没有检查：说的是距最近一次检查多久。
+        let late = makeBoard(sources: [source("brew")], lastRun: checked(minutesAgo: 600), awakeSince: fixedNow.addingTimeInterval(-1200))
+        #expect(late.verdict(at: fixedNow).title == "自动检查已 10 小时没有运行")
+    }
+
+    // 正在运行时检查本来就会撞锁跳过，不算停；没有任何检查记录时说不出多久，也不说。
+    @Test func runningOrNoRecordClaimsNothing() {
+        let awake = fixedNow.addingTimeInterval(-7200)
+        #expect(makeBoard(sources: [source("brew")], current: running("brew"), lastRun: checked(minutesAgo: 40), awakeSince: awake).checkSilence == nil)
+        #expect(makeBoard(sources: [source("brew")], awakeSince: awake).checkSilence == nil)
+    }
+
+    // 排在后台任务停了之后、有未成功之前；暂停期间检查照常写 last-run，没来就是停了。
+    @Test func silenceRanksBetweenStoppedAndFailures() {
+        let awake = fixedNow.addingTimeInterval(-7200)
+        let failed = source("rustup", status: "failure")
+        let both = makeBoard(sources: [failed], lastRun: checked(minutesAgo: 30), background: .disabled, awakeSince: awake)
+        #expect(both.verdict(at: fixedNow).title == "自动更新已停止")
+        let withFailure = makeBoard(sources: [failed], paused: true, lastRun: checked(minutesAgo: 30), awakeSince: awake)
+        #expect(withFailure.verdict(at: fixedNow).title == "自动检查已 30 分钟没有运行")
+        #expect(withFailure.headerAction == .retry(ids: ["rustup"], count: 1))
+        #expect(withFailure.footerPauseNote == "已暂停")
+    }
+}
+
+struct CheckIntervalTests {
+    private func plist(_ entries: [String: Any]) -> Data? {
+        try? PropertyListSerialization.data(fromPropertyList: entries, format: .xml, options: 0)
+    }
+
+    // 检查间隔只有一份事实：装好的 plist 里的 StartInterval。v0.1.0–v0.1.2 装的是 3600，之后的模板是 300；
+    // 读不到（plist 不在、读不懂、没有这个键）时按 deploy 模板的 300。
+    @Test func intervalComesFromTheInstalledPlist() {
+        #expect(BackgroundTask.checkInterval(fromPlist: plist(["Label": "com.user.horae", "StartInterval": 300])) == 300)
+        #expect(BackgroundTask.checkInterval(fromPlist: plist(["Label": "com.user.horae", "StartInterval": 3600])) == 3600)
+        #expect(BackgroundTask.checkInterval(fromPlist: nil) == 300)
+        #expect(BackgroundTask.checkInterval(fromPlist: Data("not a plist".utf8)) == 300)
+        #expect(BackgroundTask.checkInterval(fromPlist: plist(["Label": "com.user.horae"])) == 300)
+        #expect(BackgroundTask.checkInterval(fromPlist: plist(["StartInterval": 0])) == 300)
+    }
+
+    // 上限是 3 个检查间隔：每小时检查一次的旧 plist，静默 40 分钟不报，超过 3 小时才报。
+    @Test func silenceLimitIsThreeIntervals() {
+        let awake = fixedNow.addingTimeInterval(-6 * 3600)
+        let checked = { (minutes: Double) in lastRun([], finishedAt: fixedNow.addingTimeInterval(-minutes * 60)) }
+        #expect(makeBoard(sources: [source("brew")], awakeSince: awake, checkInterval: 300).checkSilenceLimit == 900)
+        #expect(makeBoard(sources: [source("brew")], awakeSince: awake, checkInterval: 3600).checkSilenceLimit == 3 * 3600)
+        let hourly = makeBoard(sources: [source("brew")], lastRun: checked(40), awakeSince: awake, checkInterval: 3600)
+        #expect(hourly.checkSilence == nil)
+        #expect(hourly.verdict(at: fixedNow).title == "全部正常")
+        let late = makeBoard(sources: [source("brew")], lastRun: checked(190), awakeSince: awake, checkInterval: 3600)
+        #expect(late.verdict(at: fixedNow).title == "自动检查已 3 小时没有运行")
+        let fiveMinutes = makeBoard(sources: [source("brew")], lastRun: checked(40), awakeSince: awake, checkInterval: 300)
+        #expect(fiveMinutes.verdict(at: fixedNow).title == "自动检查已 40 分钟没有运行")
+    }
+}
+
+struct WakefulnessTests {
+    // 醒着的起点：app 启动时刻，每次唤醒重记；睡下去到醒来之前为 nil。
+    @Test func tracksTheLatestWake() {
+        var w = Wakefulness(launchedAt: fixedNow.addingTimeInterval(-3600))
+        #expect(w.since == fixedNow.addingTimeInterval(-3600))
+        w.willSleep()
+        #expect(w.since == nil)
+        w.didWake(at: fixedNow.addingTimeInterval(-60))
+        #expect(w.since == fixedNow.addingTimeInterval(-60))
     }
 }

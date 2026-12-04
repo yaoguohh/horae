@@ -79,7 +79,7 @@ struct RunNotice: Equatable {
 
     // 每步一行“来源 状态 · 耗时”。
     private static func line(_ step: StepReport, recovered: Bool) -> String {
-        let state = recovered ? "已恢复" : word(step.status)
+        let state = recovered ? "已恢复" : step.tolerated == true ? Board.toleratedWord : word(step.status)
         return "\(Format.adjoin(step.label, state)) · \(Format.duration(step.duration))"
     }
 

@@ -31,6 +31,25 @@ func TestBuildLastRunCountsAndExcludesSkipped(t *testing.T) {
 	}
 }
 
+// 容忍下来的失败算成功，last-run 里标明 tolerated，并带上输出，app 的日志和通知据此写“失败，已容忍”。
+func TestBuildLastRunMarksToleratedFailure(t *testing.T) {
+	results := []orchestrator.StepResult{
+		{Step: recipe.Step{ID: "cask"}, Status: state.StatusSuccess, Tolerated: true, ExitCode: 1, StderrTail: "2 casks failed"},
+		{Step: recipe.Step{ID: "brew"}, Status: state.StatusSuccess},
+	}
+	lr := Build(results, time.Now())
+	if lr.Summary.Ran != 2 || lr.Summary.OK != 2 || lr.Summary.Failed != 0 {
+		t.Errorf("summary = %+v, want both counted as ok", lr.Summary)
+	}
+	cask, brew := lr.Steps[0], lr.Steps[1]
+	if cask.Status != "success" || !cask.Tolerated || cask.ExitCode != 1 || cask.OutputTail != "2 casks failed" {
+		t.Errorf("tolerated step = %+v", cask)
+	}
+	if brew.Tolerated {
+		t.Errorf("plain success marked tolerated: %+v", brew)
+	}
+}
+
 // 发不发通知由菜单栏 app 按自己的设置判断，last-run.json 只写本轮结果，不带通知决策。
 func TestWriteLastRunRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "last-run.json")

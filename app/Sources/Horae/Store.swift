@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 
@@ -54,6 +55,12 @@ final class Store: ObservableObject {
     @Published var popoverShown = false
     /// 点通知要换到的页面：弹窗出现时（已开着就立刻）换过去，然后清掉。
     @Published private(set) var landing: Page?
+    /// 后台任务（LaunchAgent）在不在：启动时、每 20 秒、弹窗打开时查一次。
+    @Published private(set) var background: Background = .unknown
+    /// 自动检查多久一次，同一次探测从装好的 plist 里读；还没读时按 deploy 模板。
+    @Published private(set) var checkInterval = BackgroundTask.defaultCheckInterval
+    /// 这台 Mac 从什么时候起一直醒着，判断自动检查有没有停要扣掉睡眠。
+    @Published private(set) var wakefulness: Wakefulness
 
     private var watcher: DirectoryWatcher?
     private var timer: Timer?
@@ -63,6 +70,9 @@ final class Store: ObservableObject {
     // 上一次观察到的"正在运行步"id：用于在该步不再是当前运行步时把它移出 queued。
     private var lastRunningStep: String?
     private let notifier = Notifier()
+    /// 查后台任务的办法：真机上问 ServiceManagement 和 launchctl，渲染夹具里换成固定的结果。
+    private let probeBackground: @Sendable () -> BackgroundProbe
+    private var sleepObservers: [NSObjectProtocol] = []
 
     /// app 起的一次 horae run；ids 为 nil 是“全部更新”。留住进程，结束时由 terminationHandler 回报。
     private struct AppRun {
@@ -73,7 +83,9 @@ final class Store: ObservableObject {
     /// app 起的“全部更新”还没结束。
     private var runAllPending: Bool { runs.values.contains { $0.ids == nil } }
 
-    init() {
+    init(probeBackground: @escaping @Sendable () -> BackgroundProbe = BackgroundTask.probe, launchedAt: Date = Date()) {
+        self.probeBackground = probeBackground
+        wakefulness = Wakefulness(launchedAt: launchedAt)
         notifier.onTap = { [weak self] tap in self?.open(tap) }
         notifier.popoverShown = { [weak self] in self?.popoverShown ?? false }
         notifier.setup()
@@ -91,9 +103,40 @@ final class Store: ObservableObject {
         reloadSteps()
         reloadLog()
         locatePresets()
+        refreshBackground()
         startWatching()
+        observeSleep()
+        // tick 也随 state 目录的变化触发（运行时每半秒），后台任务只跟着这个计时器查，不随它一起频繁起 launchctl。
         timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tick() }
+            Task { @MainActor in
+                self?.tick()
+                self?.refreshBackground()
+            }
+        }
+    }
+
+    /// 记下睡下去和醒来：睡眠期间 launchd 不起检查，自动检查有没有停从醒来时算起。
+    private func observeSleep() {
+        let center = NSWorkspace.shared.notificationCenter
+        sleepObservers = [
+            center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.wakefulness.willSleep() }
+            },
+            center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.wakefulness.didWake(at: Date()) }
+            },
+        ]
+    }
+
+    // launchctl 没能回答时保留上一次的在不在，不在“已停止”和正常之间来回跳；检查间隔每次照读到的换。
+    private func refreshBackground() {
+        let probe = probeBackground
+        Task.detached(priority: .utility) {
+            let found = probe()
+            await MainActor.run {
+                if found.background != .unknown || self.background == .unknown { self.background = found.background }
+                self.checkInterval = found.checkInterval
+            }
         }
     }
 
@@ -149,12 +192,13 @@ final class Store: ObservableObject {
     }
 
     // popoverOpened：弹窗每次打开时重读状态、配方与日志(用户可能手改了 recipes.toml)，
-    // 再查一遍预设要的命令(期间可能装了新工具)。
+    // 再查一遍预设要的命令(期间可能装了新工具)和后台任务(可能刚在系统设置里改过)。
     func popoverOpened() {
         refreshStatus()
         reloadSteps()
         reloadLog()
         locatePresets()
+        refreshBackground()
     }
 
     /// 点了通知：打开弹窗；点的是“查看日志”时先换到日志页，展开那一轮里那个来源的记录。
@@ -189,7 +233,10 @@ final class Store: ObservableObject {
             log: log ?? [],
             logRead: log != nil,
             runAllPending: runAllPending,
-            problems: problems
+            problems: problems,
+            background: background,
+            awakeSince: wakefulness.since,
+            checkInterval: checkInterval
         )
     }
 
@@ -325,10 +372,7 @@ final class Store: ObservableObject {
     // MARK: 来源管理(config 子命令读写 recipes.toml)
 
     func add(_ preset: Preset) {
-        let step = ConfigStep(
-            id: preset.id, label: preset.label, cadence: preset.cadence,
-            command: nil, shell: preset.shell, timeout: nil, env: nil, enabled: nil
-        )
+        let step = ConfigStep(adding: preset)
         editRecipe(.preset(preset.id), "添加", reveal: preset.id) { Engine.configAdd(step) }
     }
 

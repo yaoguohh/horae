@@ -10,6 +10,8 @@ struct LogEntry: Identifiable {
     var exitCode: Int
     var duration: String
     var detail: String // 失败/超时的子进程输出尾部
+    /// 退出码非 0（127、126 除外），但来源设了 allow_failure：status 仍是 success，日志页写“失败，已容忍”，输出照样能展开。
+    var tolerated = false
 }
 
 // ConfigStep 对应 `horae config list/add` 的 step JSON。
@@ -22,9 +24,19 @@ struct ConfigStep: Codable, Identifiable {
     var timeout: String?
     var env: [String: String]?
     var enabled: Bool?
+    /// 退出码非 0 也算这一轮做完了。改周期时整条定义写回，它要跟着读到、写回去。
+    var allowFailure: Bool?
 
     /// 命令的文字：shell 原文，或 argv 用空格连起来。管理来源的命令预览和预设比对都用它。
     var commandText: String { shell ?? (command ?? []).joined(separator: " ") }
+}
+
+extension ConfigStep {
+    /// 添加预设时写进配方的定义：预设里有的原样带上。
+    init(adding preset: Preset) {
+        self.init(id: preset.id, label: preset.label, cadence: preset.cadence, command: nil, shell: preset.shell,
+                  timeout: nil, env: nil, enabled: nil, allowFailure: preset.allowFailure)
+    }
 }
 
 // Preset 是随 app 打包的预设来源（app/presets.json，规则见 docs/presets.md），在管理来源里添加。
@@ -37,6 +49,8 @@ struct Preset: Codable, Identifiable {
     var which: [String]
     var cadence: String
     var shell: String
+    /// 整条命令失败也算做完了（presets.json 里的键是 allow_failure，和配方同名）。
+    var allowFailure: Bool?
 
     /// 这台 Mac 上没找到时写在第二行的话。
     var missingNote: String { Format.adjoin("找不到", which.first ?? id) }
@@ -315,23 +329,31 @@ enum Engine {
         var entries: [LogEntry] = []
         for name in retainedLogFiles(files, now: now) {
             guard let text = try? String(contentsOf: logDir.appending(path: name), encoding: .utf8) else { continue }
-            for raw in text.split(separator: "\n") {
-                // 每次检查都给没到期的来源写一条 skipped，占了日志的绝大多数，先按字面跳过、不逐字解析。
-                // status 字段在 stderr_tail 之前，第一处“ status=”就是它。
-                if let field = raw.range(of: " status="), raw[field.upperBound...].hasPrefix("skipped") { continue }
-                let kv = parseSlogLine(String(raw))
-                guard kv["msg"] == "step", kv["status"] != "skipped" else { continue }
-                entries.append(LogEntry(
-                    time: parseISO(kv["time"] ?? ""),
-                    source: kv["id"] ?? "?",
-                    status: kv["status"] ?? "",
-                    exitCode: Int(kv["exit"] ?? "") ?? 0,
-                    duration: kv["duration"] ?? "",
-                    detail: kv["stderr_tail"] ?? ""
-                ))
-            }
+            entries += logEntries(in: text)
         }
         return entries.sorted { $0.time > $1.time }
+    }
+
+    /// 一个日志文件里执行过的来源，按文件里的顺序。
+    static func logEntries(in text: String) -> [LogEntry] {
+        var entries: [LogEntry] = []
+        for raw in text.split(separator: "\n") {
+            // 每次检查都给没到期的来源写一条 skipped，占了日志的绝大多数，先按字面跳过、不逐字解析。
+            // status 字段在 stderr_tail 之前，第一处“ status=”就是它。
+            if let field = raw.range(of: " status="), raw[field.upperBound...].hasPrefix("skipped") { continue }
+            let kv = parseSlogLine(String(raw))
+            guard kv["msg"] == "step", kv["status"] != "skipped" else { continue }
+            entries.append(LogEntry(
+                time: parseISO(kv["time"] ?? ""),
+                source: kv["id"] ?? "?",
+                status: kv["status"] ?? "",
+                exitCode: Int(kv["exit"] ?? "") ?? 0,
+                duration: kv["duration"] ?? "",
+                detail: kv["stderr_tail"] ?? "",
+                tolerated: kv["tolerated"] == "true"
+            ))
+        }
+        return entries
     }
 
     // slogEscapes：slog 引号值用 Go strconv.Quote 转义，失败输出里的换行与制表符要还原。
@@ -410,7 +432,12 @@ enum Engine {
         guard let url = Bundle.main.url(forResource: "presets", withExtension: "json")
             ?? Bundle.main.url(forResource: "presets", withExtension: "json", subdirectory: "Resources"),
             let data = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([Preset].self, from: data)) ?? []
+        return presets(from: data) ?? []
+    }
+
+    /// presets.json 的键和配方同名（allow_failure），按 snake_case 解码。
+    static func presets(from data: Data) -> [Preset]? {
+        try? decoder.decode([Preset].self, from: data)
     }
 
     static var recipeURL: URL {

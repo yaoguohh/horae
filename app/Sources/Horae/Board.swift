@@ -23,6 +23,48 @@ enum EngineState: Equatable {
     case ready
 }
 
+/// 后台任务（LaunchAgent com.user.horae）：每 5 分钟起一次 horae run，自动更新全靠它。
+enum Background: Equatable {
+    /// 还没查过，或查不了：不下结论。
+    case unknown
+    case loaded
+    /// 在系统设置的登录项里（“允许在后台”）被关掉了。
+    case disabled
+    /// 没有加载进 launchd：被 launchctl bootout 了，或 plist 不在。
+    case unloaded
+
+    /// switchedOff：SMAppService.statusForLegacyPlist 是 requiresApproval（用户在系统设置里关掉了）；
+    /// loaded：launchctl print 找得到这个服务，nil 是 launchctl 没能回答。关掉优先：关掉以后 launchd 也不再起它。
+    init(switchedOff: Bool, loaded: Bool?) {
+        if switchedOff {
+            self = .disabled
+        } else {
+            self = loaded.map { $0 ? .loaded : .unloaded } ?? .unknown
+        }
+    }
+
+    /// 自动更新停了：不会再有自动检查。
+    var isStopped: Bool { self == .disabled || self == .unloaded }
+}
+
+/// 查一次后台任务得到的两件事：它在不在，和它多久起一次检查。
+struct BackgroundProbe: Equatable {
+    var background: Background
+    var checkInterval: TimeInterval
+}
+
+/// 这台 Mac 从什么时候起一直醒着：app 启动时刻，之后每次唤醒重记；睡下去到醒来之前为 nil。
+/// 睡眠期间 launchd 不起检查、醒来后才补，自动检查有没有停只能按醒着的时间判断。
+struct Wakefulness: Equatable {
+    private(set) var since: Date?
+
+    init(launchedAt: Date) { since = launchedAt }
+
+    mutating func willSleep() { since = nil }
+
+    mutating func didWake(at time: Date) { since = time }
+}
+
 /// status 读取的累积结果。找不到引擎、引擎报错是确定的事实，立即换状态；
 /// 起不来、输出读不懂这类偶然失败保留上一次读到的来源，从没读成功过时才算引擎无法使用。
 struct EngineReading {
@@ -72,6 +114,8 @@ enum Earliest: Equatable {
     case due
     /// 暂停到手动恢复。
     case pausedIndefinitely
+    /// 后台任务停了，不会自动运行。
+    case stopped
     /// shifted：到期时刻落在暂停期内，顺延到暂停结束。
     case at(Date, shifted: Bool)
     case unknown
@@ -152,6 +196,16 @@ struct Board {
     let runAllPending: Bool
     /// 最近一次没做成的动作，写在那一行第二行。
     let problems: [ActionTarget: ActionFailure]
+    /// 后台任务在不在。
+    let background: Background
+    /// 这台 Mac 从什么时候起一直醒着（Wakefulness.since）。
+    let awakeSince: Date?
+    /// 自动检查多久一次：装好的 plist 里的 StartInterval（BackgroundTask 探测时读）。
+    let checkInterval: TimeInterval
+
+    /// 连着 3 个检查间隔没有检查才说停了：一次碰上上一轮的锁、醒来后补跑稍晚，都不会误报。
+    /// 间隔取装好的 plist，旧版本装的每小时一次的 plist 不会被当成每 5 分钟一次而误报。
+    var checkSilenceLimit: TimeInterval { 3 * checkInterval }
 
     /// 同一轮的日志在这一轮结束时一次写出，时间戳相差不到这个间隔。
     static let roundWindow: TimeInterval = 2
@@ -177,15 +231,48 @@ struct Board {
     var unsuccessful: [Source] { sources.filter { $0.enabled && $0.isUnsuccessful } }
 
     var overall: OverallState {
-        switch engine {
+        switch content {
         case .missing, .unreadable, .unusable: return .attention
         case .loading: return .idle
-        case .ready: break
+        case .empty: return running != nil ? .running : paused ? .paused : .idle
+        case .table: break
         }
+        switch headline {
+        case .running: return .running
+        case .stopped, .silent, .unsuccessful: return .attention
+        case .paused: return .paused
+        case .neverRan, .normal: return .idle
+        }
+    }
+
+    /// 来源表在时头部说哪件事，取优先级最高的一件：正在更新 > 自动更新已停止 > 自动检查很久没有运行 > 有未成功
+    /// > 已暂停 > 还没有运行过 > 全部正常。后台任务停了时手动运行仍可能在跑，排在正在更新之后；停了或检查没来时
+    /// 未成功的来源不会自动重试，所以排在有未成功之前。
+    enum Headline: Equatable {
+        case running, stopped
+        /// 距最近一次检查多久。
+        case silent(TimeInterval)
+        case unsuccessful, paused, neverRan, normal
+    }
+
+    var headline: Headline {
         if running != nil { return .running }
-        if !unsuccessful.isEmpty { return .attention }
+        if background.isStopped { return .stopped }
+        if let gap = checkSilence { return .silent(gap) }
+        if !unsuccessful.isEmpty { return .unsuccessful }
         if paused { return .paused }
-        return .idle
+        if sources.allSatisfy({ $0.status == "never" }) { return .neverRan }
+        return .normal
+    }
+
+    /// 自动检查多久没有运行，醒着超过 checkSilenceLimit 没有一次检查才算，否则为 nil。每次检查（没有到期来源的也算，
+    /// 暂停期间也照常）都会重写 last-run.json，它的 finished_at 就是最近一次检查。睡眠期间 launchd 不起检查，
+    /// 从最近一次检查和最近一次醒来里较晚的那个算起；正睡下去、还不知道醒来时刻时不下结论。正在运行时检查本来就会
+    /// 撞锁跳过，也不算；一次检查记录都没有时说不出多久，不说。
+    var checkSilence: TimeInterval? {
+        guard running == nil, let last = lastRun?.finishedAt, let awake = awakeSince else { return nil }
+        guard now.timeIntervalSince(max(last, awake)) > checkSilenceLimit else { return nil }
+        return now.timeIntervalSince(last)
     }
 
     // MARK: 弹窗主体
@@ -208,6 +295,8 @@ struct Board {
     /// 头部右边的按钮：总给当下能推进一步的那个动作。
     enum HeaderAction: Equatable {
         case installGuide, openRecipe, addSource
+        /// 后台任务在系统设置里被关掉了：打开登录项那一页。
+        case openLoginItems
         /// 运行中或 app 起的上一轮还没结束时置灰。
         case runAll(enabled: Bool)
         /// 重跑没成功的来源；ids 是其中还没排队的，count 是没成功的总数。
@@ -218,6 +307,7 @@ struct Board {
             case .installGuide: "安装说明"
             case .openRecipe: "打开 recipes.toml"
             case .addSource: "添加来源"
+            case .openLoginItems: "打开系统设置"
             case .runAll: "全部更新"
             case let .retry(_, count): count == 1 ? "重试" : "重试 \(count) 项"
             }
@@ -227,7 +317,7 @@ struct Board {
             switch self {
             case let .runAll(enabled): enabled
             case let .retry(ids, _): !ids.isEmpty
-            case .installGuide, .openRecipe, .addSource: true
+            case .installGuide, .openRecipe, .addSource, .openLoginItems: true
             }
         }
 
@@ -235,7 +325,7 @@ struct Board {
         var runsSources: Bool {
             switch self {
             case .runAll, .retry: true
-            case .installGuide, .openRecipe, .addSource: false
+            case .installGuide, .openRecipe, .addSource, .openLoginItems: false
             }
         }
     }
@@ -248,7 +338,11 @@ struct Board {
         case .empty: return .addSource
         case .table: break
         }
-        if running != nil { return .runAll(enabled: false) }
+        switch headline {
+        case .running: return .runAll(enabled: false)
+        case .stopped: return background == .disabled ? .openLoginItems : .installGuide
+        default: break
+        }
         let bad = unsuccessful
         if !bad.isEmpty { return .retry(ids: bad.map(\.id).filter { !queued.contains($0) }, count: bad.count) }
         return .runAll(enabled: !runAllPending)
@@ -259,9 +353,10 @@ struct Board {
     // MARK: 来源表的两列
 
     /// 未到期是到期时刻；已到期是“已到期”；未成功时到期时刻就是自动重试的最早时刻；
-    /// 暂停期间取到期时刻与暂停结束中较晚的一个，无限期暂停是“已暂停”；已停用是“已停用”。
+    /// 暂停期间取到期时刻与暂停结束中较晚的一个，无限期暂停是“已暂停”；后台任务停了是“已停止”；已停用是“已停用”。
     func earliest(of s: Source) -> Earliest {
         if !s.enabled { return .disabled }
+        if background.isStopped { return .stopped }
         let next = s.nextDueAt
         let isDue = s.due || next.map { $0 <= now } ?? false
         if paused {
@@ -281,13 +376,15 @@ struct Board {
         case .disabled: "已停用"
         case .due: "已到期"
         case .pausedIndefinitely: "已暂停"
+        case .stopped: "已停止"
         case let .at(date, _): Format.column(date, now: now)
         case .unknown: "—"
         }
     }
 
     /// 最近一次尝试的时刻：成功是上次成功；未成功是那次运行的时刻，日志里找不到时用下次到期减去周期反推
-    /// （失败按周期退避，下次到期 = 上次尝试 + 周期）。
+    /// （重试过仍未成功时按周期退避，下次到期 = 上次尝试 + 周期；第一次未成功、等下一次检查重试时引擎不给下次到期，
+    /// 反推不了）。
     func lastAttempt(of s: Source) -> Date? {
         guard s.isUnsuccessful else { return s.lastSuccessAt }
         if let at = failedRun(of: s).at { return at }
@@ -327,21 +424,10 @@ struct Board {
     /// 说法里没有数字时，悬停提示写“退出码 127”。
     static func exitHelp(_ code: Int) -> String? { shellExits[code] == nil ? nil : "退出码 \(code)" }
 
-    /// 从最新一条往回数，这个来源连着几次没成功（只数得到保留期内的日志）。
-    func failureStreak(of id: String) -> Int {
-        var count = 0
-        for entry in log where entry.source == id {
-            guard entry.isUnsuccessful else { break }
-            count += 1
-        }
-        return count
-    }
-
     /// 未成功的那一次：连续两次以上写“连续 N 次”，具体时刻留在日志里；否则写那次运行的时刻，
     /// 按 written 的写法（句子里写“今天 13:30”，说明行和列一样只写“13:30”）。
     func failureWhen(of s: Source, written: (Date) -> String) -> String? {
-        let streak = failureStreak(of: s.id)
-        if streak >= 2 { return "连续 \(streak) 次" }
+        if let streak = s.failureStreak, streak >= 2 { return "连续 \(streak) 次" }
         return failedRun(of: s).at.map(written)
     }
 
@@ -356,12 +442,14 @@ struct Board {
         return FailedRun(at: nil, output: "")
     }
 
-    /// 未成功的行下面那一行：原因、时刻或连续次数、自动重试的最早时刻。失败按周期退避，所以重试时刻必须写出来。
+    /// 未成功的行下面那一行：原因、时刻或连续次数、自动重试的最早时刻。第一次未成功在下一次检查时重试，
+    /// 之后按周期退避，所以重试时刻必须写出来。
     /// 时刻按列的写法（第 5 节第 8 条），和同一行的两列一致。
     func failureLine(of s: Source) -> FailureLine {
         let retry: String? = switch earliest(of: s) {
         case .due: "下次检查时自动重试"
         case .pausedIndefinitely: "恢复自动更新后重试"
+        case .stopped: "不会自动重试"
         case let .at(date, _): Format.adjoin(Format.adjoin("最早", Format.column(date, now: now)), "自动重试")
         case .disabled, .unknown: nil
         }
@@ -392,6 +480,9 @@ struct Board {
         }
     }
 
+    /// 设了 allow_failure 的来源退出码非 0（127、126 除外，引擎照常记失败）：日志与通知里都这样写，算成功，不进“需要处理”。
+    static let toleratedWord = "失败，已容忍"
+
     /// “Rust 工具链已恢复”“2 项已恢复”：头部补充与通知标题共用。
     static func recoveredPhrase(_ labels: [String]) -> String {
         labels.count == 1 ? Format.adjoin(labels[0], "已恢复") : "\(labels.count) 项已恢复"
@@ -399,7 +490,7 @@ struct Board {
 
     // MARK: 总述
 
-    /// 头部一句总述。引擎没读出来源时说是哪一种；否则正在更新 > 有未成功 > 已暂停 > 还没有运行过 > 全部正常。
+    /// 头部一句总述。引擎没读出来源时说是哪一种；否则按 headline 的优先级说最要紧的一件。
     /// 全部正常时，最近一轮有来源由失败或超时转为成功，补充先说它已恢复。
     /// 头部的动作（全部更新、重试、暂停、恢复）没做成时，补充换成“<动作>出错：<原因>”，运行中也一样。
     func verdict(at time: Date) -> Verdict {
@@ -420,30 +511,49 @@ struct Board {
     }
 
     private func tableVerdict(at time: Date) -> Verdict {
-        let bad = unsuccessful
-        if let cur = running {
-            var parts: [String] = []
-            if let i = cur.index, let n = cur.total { parts.append("第 \(i)/\(n) 项") }
-            if let start = cur.startedAt { parts.append(Format.adjoin("已用", Format.elapsed(from: start, to: time))) }
-            if !bad.isEmpty { parts.append("\(bad.count) 项未成功") }
-            let name = cur.label ?? label(for: cur.step ?? "")
-            return Verdict(title: Format.adjoin("正在更新", name), subtitle: parts.joined(separator: "，"))
+        switch headline {
+        case .running:
+            return runningVerdict(at: time)
+        case .stopped:
+            let why = background == .disabled ? "后台任务已关闭" : "后台任务没有加载"
+            return Verdict(title: "自动更新已停止", subtitle: "\(why)，手动更新不受影响")
+        case let .silent(gap):
+            let last = lastRun.map { Format.adjoin("最近一次检查", Format.column($0.finishedAt, now: now)) + "，" } ?? ""
+            return Verdict(title: "自动检查已 \(Format.gap(gap))没有运行", subtitle: "\(last)手动更新不受影响")
+        case .unsuccessful:
+            return unsuccessfulVerdict
+        case .paused:
+            let resume = pausedUntil.map { Format.adjoin(Format.prose($0, now: now), "恢复") } ?? "不会自动恢复"
+            return Verdict(title: "自动更新已暂停", subtitle: "\(resume)，手动更新不受影响")
+        case .neverRan:
+            return Verdict(title: "还没有运行过", subtitle: neverRanNote)
+        case .normal:
+            return normalVerdict
         }
+    }
+
+    private func runningVerdict(at time: Date) -> Verdict {
+        guard let cur = running else { return normalVerdict }
+        let bad = unsuccessful
+        var parts: [String] = []
+        if let i = cur.index, let n = cur.total { parts.append("第 \(i)/\(n) 项") }
+        if let start = cur.startedAt { parts.append(Format.adjoin("已用", Format.elapsed(from: start, to: time))) }
+        if !bad.isEmpty { parts.append("\(bad.count) 项未成功") }
+        let name = cur.label ?? label(for: cur.step ?? "")
+        return Verdict(title: Format.adjoin("正在更新", name), subtitle: parts.joined(separator: "，"))
+    }
+
+    private var unsuccessfulVerdict: Verdict {
+        let bad = unsuccessful
         if bad.count == 1, let s = bad.first {
             let when = failureWhen(of: s) { Format.prose($0, now: now) }.map { "，" + $0 } ?? ""
             return Verdict(title: Format.adjoin(s.label, "更新\(s.outcomeWord)"), subtitle: reason(for: s) + when,
                            hint: reasonHelp(for: s))
         }
-        if bad.count > 1 {
-            return Verdict(title: "\(bad.count) 项需要处理", subtitle: bad.map { Format.adjoin($0.label, $0.outcomeWord) }.joined(separator: "、"))
-        }
-        if paused {
-            let resume = pausedUntil.map { Format.adjoin(Format.prose($0, now: now), "恢复") } ?? "不会自动恢复"
-            return Verdict(title: "自动更新已暂停", subtitle: "\(resume)，手动更新不受影响")
-        }
-        if sources.allSatisfy({ $0.status == "never" }) {
-            return Verdict(title: "还没有运行过", subtitle: neverRanNote)
-        }
+        return Verdict(title: "\(bad.count) 项需要处理", subtitle: bad.map { Format.adjoin($0.label, $0.outcomeWord) }.joined(separator: "、"))
+    }
+
+    private var normalVerdict: Verdict {
         guard let round = lastRound else {
             // 跑过，但最近一轮已经随日志过了保留期；日志还没读完时不下这个结论。
             return Verdict(title: "全部正常", subtitle: logRead ? "近 \(Engine.logRetentionDays) 天没有运行记录" : "正在读取日志")
@@ -463,13 +573,11 @@ struct Board {
         return due > 0 ? "\(due) 个来源已到期，下次检查时开始" : "来源都已停用"
     }
 
-    /// 底栏“恢复自动更新”旁写的暂停时限。暂停到何时只说一次：头部在说暂停时（没有正在更新、没有未成功，
-    /// 和 tableVerdict 的优先级一致）由头部说，这里为 nil；头部被正在更新、未成功占着，或补充换成了动作出错时，
-    /// 由底栏说。没暂停时为 nil。
+    /// 底栏“恢复自动更新”旁写的暂停时限。暂停到何时只说一次：头部在说暂停时（headline 是暂停）由头部说，
+    /// 这里为 nil；头部被更要紧的事占着，或补充换成了动作出错时，由底栏说。没暂停时为 nil。
     var footerPauseNote: String? {
         guard paused else { return nil }
-        let headerSaysIt = running == nil && unsuccessful.isEmpty && problem(.header) == nil
-        if headerSaysIt { return nil }
+        if headline == .paused, problem(.header) == nil { return nil }
         return pausedUntil.map { Format.adjoin("已暂停至", Format.prose($0, now: now)) } ?? "已暂停"
     }
 
@@ -530,6 +638,8 @@ extension StepReport {
 
 extension LogEntry {
     var isUnsuccessful: Bool { status == "failure" || status == "timeout" }
+    /// 有输出可以展开：未成功的，和容忍下来的失败。
+    var hasOutput: Bool { isUnsuccessful || tolerated }
     var outcomeWord: String { status == "timeout" ? "超时" : "失败" }
 
     /// 展开的输出上方那一句：失败写退出码的说法，超时写运行了多久后被终止。

@@ -120,6 +120,22 @@ struct ControlFileTests {
     }
 }
 
+struct LogParseTests {
+    // 容忍下来的失败：status 是 success，另记 tolerated 和输出。
+    @Test func toleratedFailureKeepsItsOutput() {
+        let text = """
+        time=2026-12-04T10:00:00.000+08:00 level=INFO msg=step id=homebrew-cask status=success exit=1 duration=2m31s reason="" tolerated=true stderr_tail="Error: 2 casks failed\\nfoo"
+        time=2026-12-04T10:00:00.000+08:00 level=INFO msg=step id=brew status=success exit=0 duration=48s reason=""
+        time=2026-12-04T10:00:00.000+08:00 level=INFO msg=step id=npm status=skipped exit=0 duration=0s reason=未到期
+        """
+        let entries = Engine.logEntries(in: text)
+        #expect(entries.map(\.source) == ["homebrew-cask", "brew"])
+        #expect(entries[0].tolerated && entries[0].exitCode == 1 && entries[0].detail == "Error: 2 casks failed\nfoo")
+        #expect(!entries[0].isUnsuccessful)
+        #expect(!entries[1].tolerated)
+    }
+}
+
 struct ContractTests {
     // last-run.json 照引擎现在写的样子：每一步没有 changes（引擎拿不到包级变更，不写）。
     @Test func lastRunDecodesWithoutChanges() throws {

@@ -18,6 +18,8 @@ struct Source: Codable, Identifiable {
     var lastSuccessAt: Date?
     var lastDuration: String?
     var lastExitCode: Int
+    /// 连续未成功的次数，引擎记的，不受日志保留期限制。较旧的引擎不给，为 nil。
+    var failureStreak: Int?
     var nextDueAt: Date?
     var due: Bool
 }
@@ -52,6 +54,8 @@ struct StepReport: Codable, Identifiable {
     var status: String
     var exitCode: Int
     var duration: String
+    /// 退出码非 0（127、126 除外），但来源设了 allow_failure，算成功（status 为 success）；没有这个键时是 nil。
+    var tolerated: Bool?
     var outputTail: String?
 }
 

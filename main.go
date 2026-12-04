@@ -202,7 +202,11 @@ func reportResults(logger *slog.Logger, results []orchestrator.StepResult, dryRu
 			"duration", r.Duration.Round(time.Second).String(),
 			"reason", r.Reason,
 		}
-		if r.Status == state.StatusFailure || r.Status == state.StatusTimeout {
+		// 容忍下来的失败照常记输出；status 仍是 success，app 按 tolerated 写“失败，已容忍”。
+		if r.Tolerated {
+			attrs = append(attrs, "tolerated", true)
+		}
+		if r.Status == state.StatusFailure || r.Status == state.StatusTimeout || r.Tolerated {
 			attrs = append(attrs, "stderr_tail", r.StderrTail)
 		}
 		logger.Info("step", attrs...)
@@ -267,6 +271,8 @@ func printResult(r orchestrator.StepResult, dryRun bool) {
 		fmt.Printf("[跳过] %s（%s）\n", r.Step.DisplayName(), r.Reason)
 	case r.Status == state.StatusSkipped:
 		fmt.Printf("[跳过] %s（%s）\n", r.Step.DisplayName(), r.Reason)
+	case r.Tolerated:
+		fmt.Printf("[%s] %s（%s，退出码 %d，已容忍）\n", r.Status, r.Step.DisplayName(), r.Duration.Round(time.Second), r.ExitCode)
 	default:
 		fmt.Printf("[%s] %s（%s）\n", r.Status, r.Step.DisplayName(), r.Duration.Round(time.Second))
 	}

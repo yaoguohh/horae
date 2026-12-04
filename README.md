@@ -26,7 +26,7 @@
 - **Declarative recipe** — every update source is a `[[step]]` in `recipes.toml` (command or shell, cadence, timeout, env).
 - **One launchd trigger** — a single LaunchAgent wakes hourly; each source runs on its own `cadence` (anacron-style).
 - **Sleep / shutdown catch-up** — due-ness is "time since last success", so overdue sources run on the next wake — no reliance on launchd's own catch-up.
-- **Failure backoff** — a source that keeps failing retries on its cadence, not every tick (no notification spam).
+- **Retry, then backoff** — a failed source is retried once at the next check; if it fails again it retries on its cadence, not every tick (no notification spam).
 - **Safe subprocess execution** — per-step timeout, process-group kill (no hung interactive updaters), bounded output capture.
 - **Unified observability** — per-source state via `status`, plus daily structured logs with stderr tails on failure.
 - **Native notifications** — the menu bar app posts macOS notifications; in Settings, choose after every update, only when an update fails (default), or never. Failures play a sound; successes stay quiet.
@@ -49,7 +49,7 @@ make install   # build binary → ~/.local/bin, generate & load the LaunchAgent
 
 `make install` substitutes your `$HOME` into the LaunchAgent plist, so it works for any user.
 
-- Stop scheduling: `launchctl bootout gui/$(id -u)/com.user.horae`
+- Stop scheduling: `launchctl bootout gui/$(id -u)/com.user.horae` (the menu bar app then says automatic updates have stopped; `make install` again to resume)
 - Remove entirely: `make uninstall`
 
 ## Menu bar app
@@ -131,6 +131,7 @@ The recipe lives at `~/.config/horae/recipes.toml` (`$XDG_CONFIG_HOME` respected
 | `[[step]].timeout` | Override the default timeout |
 | `[[step]].env` | Add / override environment variables (e.g. inject PATH) |
 | `[[step]].enabled` | `false` = never run (placeholder); defaults `true` |
+| `[[step]].allow_failure` | `true` = a non-zero exit still counts as done: the output is logged, but the source is not marked failed and no failure notification is sent; the log says "失败，已容忍". A timeout, or a command that cannot be found or run (exit 127 / 126), still counts as unsuccessful; defaults `false` |
 
 **PATH note:** launchd runs with a near-empty PATH, and a run started from the menu bar app only has the system dirs. horae fills in whichever standard dirs are missing (`/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) and resolves bare commands against that PATH. If a binary lives outside standard dirs (e.g. `~/.local/bin`, `~/.cargo/bin`), use an absolute path or set the step's `env.PATH`.
 

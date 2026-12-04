@@ -30,6 +30,18 @@ struct PresetShelfTests {
         #expect(shelf.missing.isEmpty)
     }
 
+    // 已添加看更新的是什么：末尾的 || true 只管失败算不算数（预设改用 allow_failure），比较时不看它。
+    // 照旧示例配好、命令末尾还写着 || true 的来源，不再当成新预设推荐。
+    @Test func trailingOrTrueDoesNotMakeAnotherCommand() {
+        let presets = [preset("homebrew-cask", shell: "brew upgrade --cask"), preset("tldr", shell: "tldr --update || true")]
+        let steps = [step("brew-cask", shell: "brew upgrade --cask ||  true"), step("t", shell: "tldr --update")]
+        let shelf = PresetShelf(presets: presets, sourceIDs: [], steps: steps, located: nil)
+        #expect(shelf.available.isEmpty)
+        // 只有中间的 || true 是命令本身的一部分。
+        let middle = PresetShelf(presets: [preset("a", shell: "a || true; b")], sourceIDs: [], steps: [step("x", shell: "a; b")], located: nil)
+        #expect(middle.available.map(\.id) == ["a"])
+    }
+
     @Test func presetsWithNoCommandFoundAreMissing() {
         let presets = [preset("brew"), preset("rustup", which: ["rustup", "$HOME/.cargo/bin/rustup"]), preset("pipx")]
         let located: [String: String?] = [
@@ -71,8 +83,21 @@ struct PresetShelfTests {
 
     @Test func bundledPresetsDecode() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../presets.json")
-        let presets = try JSONDecoder().decode([Preset].self, from: Data(contentsOf: url))
+        let presets = try #require(Engine.presets(from: Data(contentsOf: url)))
         #expect(presets.count == 13)
+        // 键和 recipes.toml、config JSON 同名（allow_failure）。
+        #expect(presets.first { $0.id == "homebrew-cask" }?.allowFailure == true)
+        #expect(presets.first { $0.id == "homebrew-formula" }?.allowFailure == nil)
+    }
+
+    // 添加预设时原样交给 config add：容忍失败跟着写进配方。
+    @Test func addingAPresetKeepsAllowFailure() {
+        var cask = preset("homebrew-cask", shell: "brew upgrade --cask")
+        cask.allowFailure = true
+        let added = ConfigStep(adding: cask)
+        #expect(added.id == "homebrew-cask" && added.shell == "brew upgrade --cask" && added.cadence == "1d")
+        #expect(added.allowFailure == true)
+        #expect(ConfigStep(adding: preset("pipx")).allowFailure == nil)
     }
 }
 

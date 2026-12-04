@@ -202,3 +202,76 @@ func TestRunPausedForceStillRuns(t *testing.T) {
 		t.Errorf("force must override global pause, ran=%v", fr.ran)
 	}
 }
+
+// allow_failure 的来源退出码非 0：照常记下退出码和输出，但这一步算成功（不进“需要处理”、按成功算周期），
+// 并标明是容忍下来的失败。
+func TestRunToleratesFailureWhenAllowed(t *testing.T) {
+	now := time.Date(2026, 5, 29, 12, 0, 0, 0, time.UTC)
+	cask := step("cask", "1d", true)
+	cask.AllowFailure = true
+	rec := recipe.Recipe{Steps: []recipe.Step{cask}}
+	st := state.State{"cask": {LastSuccessAt: now.Add(-25 * time.Hour), LastStatus: state.StatusSuccess}}
+	fr := &fakeRunner{result: runner.Result{Outcome: runner.OutcomeFailure, ExitCode: 1, Stderr: "Error: 2 casks failed"}}
+	results, newSt := Run(rec, st, Deps{Runner: fr, Now: func() time.Time { return now }}, Options{})
+	r := results[0]
+	if r.Status != state.StatusSuccess || !r.Tolerated || r.ExitCode != 1 || r.StderrTail != "Error: 2 casks failed" {
+		t.Errorf("result = %+v, want a tolerated failure counted as success", r)
+	}
+	e := newSt["cask"]
+	if e.LastStatus != state.StatusSuccess || !e.LastSuccessAt.Equal(now) || e.LastExitCode != 1 {
+		t.Errorf("state = %+v, want success at now with exit 1", e)
+	}
+}
+
+// 超时不是退出码，allow_failure 不容忍它：和 `|| true` 一样，被杀掉的命令照常算超时。
+func TestRunDoesNotTolerateTimeout(t *testing.T) {
+	now := time.Date(2026, 5, 29, 12, 0, 0, 0, time.UTC)
+	cask := step("cask", "1d", true)
+	cask.AllowFailure = true
+	fr := &fakeRunner{result: runner.Result{Outcome: runner.OutcomeTimeout, ExitCode: -1}}
+	results, newSt := Run(recipe.Recipe{Steps: []recipe.Step{cask}}, state.State{}, Deps{Runner: fr, Now: func() time.Time { return now }}, Options{})
+	if results[0].Status != state.StatusTimeout || results[0].Tolerated || newSt["cask"].LastStatus != state.StatusTimeout {
+		t.Errorf("timeout must stay a timeout: %+v / %+v", results[0], newSt["cask"])
+	}
+}
+
+// 连续未成功的次数：失败、超时各加一，成功（含容忍下来的失败）清零。state 据此决定是马上重试一次还是按周期退避。
+func TestRunCountsTheFailureStreak(t *testing.T) {
+	now := time.Date(2026, 5, 29, 12, 0, 0, 0, time.UTC)
+	cask := step("cask", "1d", true)
+	cask.AllowFailure = true
+	rec := recipe.Recipe{Steps: []recipe.Step{step("brew", "6h", true), cask}}
+	st := state.State{}
+	deps := func(r runner.Result) Deps {
+		return Deps{Runner: &fakeRunner{result: r}, Now: func() time.Time { return now }}
+	}
+	for range 2 {
+		_, st = Run(rec, st, deps(runner.Result{Outcome: runner.OutcomeFailure, ExitCode: 1}), Options{Force: true})
+	}
+	if st["brew"].FailureStreak != 2 || st["cask"].FailureStreak != 0 {
+		t.Errorf("after two failures: brew %d, tolerated cask %d", st["brew"].FailureStreak, st["cask"].FailureStreak)
+	}
+	_, st = Run(rec, st, deps(runner.Result{Outcome: runner.OutcomeTimeout, ExitCode: -1}), Options{Force: true})
+	if st["brew"].FailureStreak != 3 || st["cask"].FailureStreak != 1 {
+		t.Errorf("after a timeout: brew %d, cask %d", st["brew"].FailureStreak, st["cask"].FailureStreak)
+	}
+	_, st = Run(rec, st, deps(runner.Result{Outcome: runner.OutcomeSuccess}), Options{Force: true})
+	if st["brew"].FailureStreak != 0 || st["cask"].FailureStreak != 0 {
+		t.Errorf("success should clear the streak: %+v", st)
+	}
+}
+
+// 命令找不到（127）或不能执行（126）是来源配坏了，不是更新本身的失败：allow_failure 不容忍，照常算失败。
+func TestRunDoesNotTolerateAMissingOrUnrunnableCommand(t *testing.T) {
+	now := time.Date(2026, 5, 29, 12, 0, 0, 0, time.UTC)
+	for _, code := range []int{runner.ExitNotFound, runner.ExitCannotExecute} {
+		cask := step("cask", "1d", true)
+		cask.AllowFailure = true
+		fr := &fakeRunner{result: runner.Result{Outcome: runner.OutcomeFailure, ExitCode: code, Stderr: "sh: brew: command not found"}}
+		results, newSt := Run(recipe.Recipe{Steps: []recipe.Step{cask}}, state.State{}, Deps{Runner: fr, Now: func() time.Time { return now }}, Options{})
+		r, e := results[0], newSt["cask"]
+		if r.Status != state.StatusFailure || r.Tolerated || e.LastStatus != state.StatusFailure || e.FailureStreak != 1 {
+			t.Errorf("exit %d must stay a failure: %+v / %+v", code, r, e)
+		}
+	}
+}

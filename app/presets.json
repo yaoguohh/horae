@@ -13,7 +13,8 @@
     "detail": "更新 brew 装的图形应用",
     "which": ["brew"],
     "cadence": "1d",
-    "shell": "export HOMEBREW_FORCE_BREWED_CURL=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_CURL_RETRIES=1; brew upgrade --cask || true"
+    "shell": "export HOMEBREW_FORCE_BREWED_CURL=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_CURL_RETRIES=1; brew upgrade --cask",
+    "allow_failure": true
   },
   {
     "id": "npm-globals-ncu",

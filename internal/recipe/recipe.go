@@ -30,6 +30,9 @@ type Step struct {
 	Timeout Duration          `toml:"timeout,omitempty"`
 	Env     map[string]string `toml:"env,omitempty"`
 	Enabled *bool             `toml:"enabled,omitempty"`
+	// AllowFailure：退出码非 0 也算这一轮做完了（如个别图形应用下载失败的 brew upgrade --cask）。
+	// 失败照常记下退出码和输出，但不算未成功。超时和命令找不到、不能执行（127、126）不在此列。
+	AllowFailure bool `toml:"allow_failure,omitempty"`
 }
 
 // IsEnabled：省略 enabled 时默认 true。

@@ -17,6 +17,8 @@ type SourceView struct {
 	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
 	LastDuration  string     `json:"last_duration,omitempty"`
 	LastExitCode  int        `json:"last_exit_code"`
+	// FailureStreak：连续未成功的次数（state 的 failure_streak），app 的“连续 N 次”读它。
+	FailureStreak int        `json:"failure_streak"`
 	NextDueAt     *time.Time `json:"next_due_at,omitempty"`
 	Due           bool       `json:"due"`
 }
@@ -38,13 +40,14 @@ func BuildStatus(rec recipe.Recipe, st state.State, pause control.Pause, now tim
 	for _, step := range rec.Steps {
 		e := st[step.ID]
 		s := SourceView{
-			ID:           step.ID,
-			Label:        step.DisplayName(),
-			Enabled:      step.IsEnabled(),
-			Status:       "never",
-			LastDuration: e.LastDuration,
-			LastExitCode: e.LastExitCode,
-			Due:          step.IsEnabled() && state.IsDue(e, step.Cadence.Std(), now),
+			ID:            step.ID,
+			Label:         step.DisplayName(),
+			Enabled:       step.IsEnabled(),
+			Status:        "never",
+			LastDuration:  e.LastDuration,
+			LastExitCode:  e.LastExitCode,
+			FailureStreak: e.FailureStreak,
+			Due:           step.IsEnabled() && state.IsDue(e, step.Cadence.Std(), now),
 		}
 		if e.LastStatus != "" {
 			s.Status = string(e.LastStatus)

@@ -93,6 +93,14 @@ enum Format {
         return (isHan(a) && isWord(b)) || (isWord(a) && isHan(b)) ? "\(head) \(tail)" : head + tail
     }
 
+    /// 一段空档的长短，取最大的整单位、往下取整：一小时内写“16 分钟”，一天内写“3 小时”，再长写“2 天”。
+    static func gap(_ interval: TimeInterval) -> String {
+        let minutes = max(0, Int(interval / 60))
+        if minutes < 60 { return "\(minutes) 分钟" }
+        if minutes < 24 * 60 { return "\(minutes / 60) 小时" }
+        return "\(minutes / (24 * 60)) 天"
+    }
+
     /// 正在更新的已用时间。
     static func elapsed(from start: Date, to now: Date) -> String {
         seconds(max(0, Int(now.timeIntervalSince(start))))

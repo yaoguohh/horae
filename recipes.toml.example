@@ -4,7 +4,9 @@
 #
 # Fields: see docs/design.md. cadence / timeout use s/m/h/d/w (e.g. 3h, 1d, 7d).
 # `command` (argv array, no shell) and `shell` (for && / pipes) are mutually exclusive.
-# `enabled` defaults true; `env` adds / overrides environment variables.
+# `enabled` defaults true; `env` adds / overrides environment variables; `allow_failure = true`
+# records a non-zero exit with its output but does not count it as a failure (a timeout, or
+# a command that cannot be found or run, exit 127 / 126, still does).
 # Bare commands resolve against the injected PATH (the standard dirs, /opt/homebrew/bin and
 # /usr/local/bin included); for a binary outside them, use an absolute path or set the
 # step's env.PATH.
@@ -23,14 +25,17 @@ timeout = "15m"
 shell   = "export HOMEBREW_FORCE_BREWED_CURL=1 HOMEBREW_NO_AUTO_UPDATE=1; brew update && brew upgrade --formula && brew cleanup -s"
 
 # Homebrew casks (GUI apps): large downloads over vendor CDNs are slow and flaky, so
-# run them as a separate low-frequency task that tolerates failure (|| true) and never
-# blocks the formula step. CURL_RETRIES=1 makes a stuck download fail fast.
+# run them as a separate low-frequency task that never blocks the formula step.
+# allow_failure: a cask that fails to download is logged with its output but does not
+# count as a failed source (a timeout or a missing brew still does). CURL_RETRIES=1 makes
+# a stuck download fail fast.
 [[step]]
-id      = "homebrew-cask"
-label   = "Homebrew Cask"
-cadence = "1d"
-timeout = "20m"
-shell   = "export HOMEBREW_FORCE_BREWED_CURL=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_CURL_RETRIES=1; brew upgrade --cask || true"
+id            = "homebrew-cask"
+label         = "Homebrew Cask"
+cadence       = "1d"
+timeout       = "20m"
+shell         = "export HOMEBREW_FORCE_BREWED_CURL=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_CURL_RETRIES=1; brew upgrade --cask"
+allow_failure = true
 
 # Global npm packages + native-CLI health gate.
 #

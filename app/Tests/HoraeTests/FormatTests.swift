@@ -77,3 +77,13 @@ struct OutputTests {
         #expect(Output.paragraphs("") == [])
     }
 }
+
+struct GapTests {
+    // 一段空档的长短：一小时内写分钟，一天内写小时，再长写天，都往下取整。
+    @Test func gapsUseTheLargestWholeUnit() {
+        #expect(Format.gap(16 * 60 + 40) == "16 分钟")
+        #expect(Format.gap(3 * 3600 + 5 * 60) == "3 小时")
+        #expect(Format.gap(26 * 3600) == "1 天")
+        #expect(Format.gap(50 * 3600) == "2 天")
+    }
+}

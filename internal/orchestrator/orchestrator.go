@@ -39,6 +39,8 @@ type StepResult struct {
 	WouldRun   bool   // 仅 dry-run：本次会跑
 	Reason     string // 跳过原因（disabled / 未到期 / --skip / --only）
 	StderrTail string // 子进程 stderr 尾部（有界），失败/超时时供日志诊断
+	// Tolerated：退出码非 0（127、126 除外），但来源设了 allow_failure，Status 记为成功。
+	Tolerated bool
 }
 
 // Run 遍历 step，按 cadence/选项决定执行，返回每步结果与更新后的 state（纯函数：state in→out）。
@@ -78,16 +80,22 @@ func Run(rec recipe.Recipe, st state.State, deps Deps, opts Options) ([]StepResu
 		entry.LastAttemptAt = now
 		entry.LastExitCode = res.ExitCode
 		entry.LastDuration = res.Duration.Round(time.Second).String()
-		switch res.Outcome {
-		case runner.OutcomeSuccess:
+		r.Tolerated = tolerated(step, res)
+		switch {
+		case res.Outcome == runner.OutcomeSuccess, r.Tolerated:
 			entry.LastStatus, entry.LastSuccessAt = state.StatusSuccess, now
 			r.Status = state.StatusSuccess
-		case runner.OutcomeTimeout:
+		case res.Outcome == runner.OutcomeTimeout:
 			entry.LastStatus = state.StatusTimeout
 			r.Status = state.StatusTimeout
 		default:
 			entry.LastStatus = state.StatusFailure
 			r.Status = state.StatusFailure
+		}
+		if r.Status == state.StatusSuccess {
+			entry.FailureStreak = 0
+		} else {
+			entry.FailureStreak++
 		}
 		newSt[step.ID] = entry
 		if deps.OnStepDone != nil {
@@ -96,6 +104,13 @@ func Run(rec recipe.Recipe, st state.State, deps Deps, opts Options) ([]StepResu
 		results = append(results, r)
 	}
 	return results, newSt
+}
+
+// tolerated：来源设了 allow_failure，命令跑了、退出码非 0。命令找不到（127）或不能执行（126）是来源配坏了，
+// 不是更新本身没做完，照常算失败、进“需要处理”；超时也不容忍。
+func tolerated(step recipe.Step, res runner.Result) bool {
+	return step.AllowFailure && res.Outcome == runner.OutcomeFailure &&
+		res.ExitCode != runner.ExitNotFound && res.ExitCode != runner.ExitCannotExecute
 }
 
 // skipReason 返回该 step 本次应跳过的原因；返回空串表示应执行。

@@ -144,3 +144,35 @@ func TestCommandPreview(t *testing.T) {
 		}
 	}
 }
+
+// allow_failure 缺省为 false；写了 true 的来源退出码非 0 时照常记录，但不算未成功。写回时保留它。
+func TestLoadAndSaveKeepAllowFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recipes.toml")
+	src := sample + `
+[[step]]
+id            = "cask"
+cadence       = "1d"
+shell         = "brew upgrade --cask"
+allow_failure = true
+`
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Steps[0].AllowFailure || !rec.Steps[2].AllowFailure {
+		t.Fatalf("allow_failure parsed wrong: brew=%v cask=%v", rec.Steps[0].AllowFailure, rec.Steps[2].AllowFailure)
+	}
+	if err := Save(path, rec); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !again.Steps[2].AllowFailure || again.Steps[0].AllowFailure {
+		t.Error("allow_failure was not written back as it was")
+	}
+}

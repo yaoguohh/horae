@@ -21,6 +21,8 @@ type preset struct {
 	Which   []string `json:"which"`
 	Cadence string   `json:"cadence"`
 	Shell   string   `json:"shell"`
+	// AllowFailure 和 recipes.toml、config JSON 同名：添加时原样交给 config add。
+	AllowFailure bool `json:"allow_failure,omitempty"`
 }
 
 // loadPresets 严格解析：多出来的字段（如旧的 installed、note）直接报错，不让本机记录混回 app 包。
@@ -57,7 +59,7 @@ func TestPresetsAreAcceptedByConfigAdd(t *testing.T) {
 	isolate(t)
 	presets := loadPresets(t)
 	for _, p := range presets {
-		step, err := json.Marshal(configStep{ID: p.ID, Label: p.Label, Cadence: p.Cadence, Shell: p.Shell})
+		step, err := json.Marshal(configStep{ID: p.ID, Label: p.Label, Cadence: p.Cadence, Shell: p.Shell, AllowFailure: p.AllowFailure})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -138,6 +140,26 @@ func TestExampleRecipeUsesPresetIDs(t *testing.T) {
 	for _, s := range rec.Steps {
 		if !ids[s.ID] {
 			t.Errorf("recipes.toml.example step %q is not a preset id", s.ID)
+		}
+	}
+}
+
+// 整条命令的失败交给 allow_failure 容忍，不用 `|| true` 吞掉：吞掉以后失败时的输出不进日志，界面也看不出失败过。
+// 命令中间为了接着往下跑写的 `|| true`（示例配方 npm 那一步的自愈循环）不算。
+func TestPresetsAndExampleTolerateFailureWithAllowFailure(t *testing.T) {
+	swallows := func(shell string) bool { return strings.HasSuffix(strings.TrimSpace(shell), "|| true") }
+	for _, p := range loadPresets(t) {
+		if swallows(p.Shell) {
+			t.Errorf("preset %s ends with || true; set allow_failure instead", p.ID)
+		}
+	}
+	rec, err := recipe.Load("recipes.toml.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range rec.Steps {
+		if swallows(s.Shell) {
+			t.Errorf("recipes.toml.example step %s ends with || true; set allow_failure instead", s.ID)
 		}
 	}
 }
