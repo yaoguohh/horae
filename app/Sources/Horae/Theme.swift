@@ -264,6 +264,10 @@ enum Theme {
             static let markFrame = 0.15
             /// “拷贝输出”变成“已拷贝”后停留多久。
             static let copied = 1.5
+            /// 刚添加的来源在管理来源里标着多久。
+            static let addedHold = 1.2
+            /// 那一行的标记淡掉用多久。
+            static let addedFade = 0.3
         }
     }
 }

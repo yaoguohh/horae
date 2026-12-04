@@ -81,15 +81,15 @@ timeout = "15m"
 notify  = "on_change"   # always | never | on_change | on_failure
 
 [[step]]
-id      = "brew"
+id      = "homebrew-formula"
 label   = "Homebrew"
 cadence = "3h"
-shell   = "brew update && brew upgrade && brew cleanup"
+shell   = "brew update && brew upgrade --formula && brew cleanup -s"
 
 [[step]]
-id      = "npm-globals"
+id      = "npm-globals-ncu"
 label   = "npm globals"
-cadence = "3h"
+cadence = "1d"
 shell   = "npx npm-check-updates -g -u && npm update -g"
 ```
 
@@ -110,6 +110,8 @@ horae status          # last result + time until next run, per source
 | `horae run --dry-run` | Print what would run; execute nothing |
 | `horae status` | Render the per-source status table |
 | `horae run --config PATH` | Use an alternate recipe path |
+| `horae config which <name...>` | Look commands up on the PATH the engine runs sources with; prints `{name: path or null}` (the menu bar app uses it to tell whether a preset can run on this Mac) |
+| `horae config list` / `add` / `remove <id>` | Read and write the sources in `recipes.toml` (used by the menu bar app) |
 
 `--only` / `--skip` with an unknown id exits non-zero (catches typos instead of silently doing nothing).
 

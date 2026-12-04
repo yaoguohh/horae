@@ -1,4 +1,6 @@
 # horae recipe example. Copy to ~/.config/horae/recipes.toml and edit.
+# Step ids match the menu bar app's presets (app/presets.json), so the app does not
+# offer these sources again as new presets.
 #
 # Fields: see docs/design.md. cadence / timeout use s/m/h/d/w (e.g. 3h, 1d, 7d).
 # `command` (argv array, no shell) and `shell` (for && / pipes) are mutually exclusive.
@@ -14,7 +16,7 @@ notify  = "on_change"  # always | never | on_change | on_failure
 # HOMEBREW_FORCE_BREWED_CURL=1 uses brew's own curl (OpenSSL/nghttp2) to dodge the
 # system curl HTTP/2 "stream not closed cleanly: PROTOCOL_ERROR" on flaky networks.
 [[step]]
-id      = "brew"
+id      = "homebrew-formula"
 label   = "Homebrew"
 cadence = "3h"
 timeout = "15m"
@@ -24,7 +26,7 @@ shell   = "export HOMEBREW_FORCE_BREWED_CURL=1 HOMEBREW_NO_AUTO_UPDATE=1; brew u
 # run them as a separate low-frequency task that tolerates failure (|| true) and never
 # blocks the formula step. CURL_RETRIES=1 makes a stuck download fail fast.
 [[step]]
-id      = "brew-cask"
+id      = "homebrew-cask"
 label   = "Homebrew Cask"
 cadence = "1d"
 timeout = "20m"
@@ -50,8 +52,8 @@ shell   = "export HOMEBREW_FORCE_BREWED_CURL=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBRE
 # If npm / node aren't on the launchd PATH (custom prefix like ~/.npm-global), add it via
 # the step's env.PATH (see below).
 [[step]]
-id      = "npm"
-label   = "npm globals"
+id      = "npm-globals-ncu"
+label   = "npm 全局包"
 cadence = "3h"
 timeout = "40m"
 shell   = 'npx npm-check-updates -g -u && npm update -g; rc=0; R=$(npm root -g); for s in "@anthropic-ai/claude-code|claude" "@openai/codex|codex"; do pkg=${s%%|*}; bin=${s##*|}; "$bin" --version >/dev/null 2>&1 && continue; echo "[horae] $bin broken, reinstalling"; npm install -g "$pkg@latest" --include=optional --foreground-scripts --registry=https://registry.npmjs.org || true; node "$R/$pkg/install.cjs" 2>/dev/null || true; "$bin" --version >/dev/null 2>&1 || rc=1; done; exit $rc'
@@ -70,8 +72,8 @@ npm_config_fetch_timeout = "1200000"
 # Disabled template: flip `enabled` to true to use. Use an absolute path if the
 # binary isn't on the injected PATH.
 [[step]]
-id      = "pipx"
-label   = "pipx apps"
+id      = "pipx-upgrade-all"
+label   = "pipx 应用"
 cadence = "1d"
 command = ["pipx", "upgrade-all"]
 enabled = false

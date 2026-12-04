@@ -35,6 +35,8 @@ final class Store: ObservableObject {
     @Published private(set) var busy: Set<ActionTarget> = []
     /// 最近一次没做成的动作，写在那一行第二行；同一处再做一次时清掉。
     @Published private(set) var problems: [ActionTarget: ActionFailure] = [:]
+    /// 刚添加的来源：管理来源滚到它那一行标一下，过一会儿清掉。
+    @Published private(set) var justAdded: String?
     /// app 自己起的、还没结束的 horae run：活着时同一件事不再起第二个（引擎串行执行，重复起只会多排一轮）。
     @Published private var runs: [UUID: AppRun] = [:]
     // 配方里的来源定义(周期、命令)与运行日志：弹窗打开时、运行结束后、增删改来源后重读。
@@ -42,6 +44,8 @@ final class Store: ObservableObject {
     @Published private(set) var log: [LogEntry] = []
     // 预设随 app 打包，不会变。
     let presets = Engine.loadPresets()
+    /// 预设要的命令在这台 Mac 上的位置（horae config which）；还没查到或引擎查不了时为 nil，界面不下结论。
+    @Published private(set) var located: [String: String?]?
     // 菜单栏标志的动画帧，只由菜单栏标签观察。
     let markClock = MarkClock()
 
@@ -75,6 +79,7 @@ final class Store: ObservableObject {
         refreshStatus()
         reloadSteps()
         reloadLog()
+        locatePresets()
         startWatching()
         timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
@@ -102,11 +107,13 @@ final class Store: ObservableObject {
         refreshStatus()
     }
 
-    // popoverOpened：弹窗每次打开时重读状态、配方与日志(用户可能手改了 recipes.toml)。
+    // popoverOpened：弹窗每次打开时重读状态、配方与日志(用户可能手改了 recipes.toml)，
+    // 再查一遍预设要的命令(期间可能装了新工具)。
     func popoverOpened() {
         refreshStatus()
         reloadSteps()
         reloadLog()
+        locatePresets()
     }
 
     // board 是弹窗此刻需要的全部事实(状态规则见 Board)。
@@ -132,6 +139,16 @@ final class Store: ObservableObject {
         Task.detached(priority: .utility) {
             let result = Engine.configList()
             await MainActor.run { if case let .success(steps) = result { self.steps = steps } }
+        }
+    }
+
+    // 查不了时保留上一次的结果；从没查到过就不下结论。
+    private func locatePresets() {
+        let names = Array(Set(presets.flatMap(\.which))).sorted()
+        guard !names.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            let result = Engine.configWhich(names)
+            await MainActor.run { if case let .success(found) = result { self.located = found } }
         }
     }
 
@@ -250,7 +267,7 @@ final class Store: ObservableObject {
             id: preset.id, label: preset.label, cadence: preset.cadence,
             command: nil, shell: preset.shell, timeout: nil, env: nil, enabled: nil
         )
-        editRecipe(.preset(preset.id), "添加") { Engine.configAdd(step) }
+        editRecipe(.preset(preset.id), "添加", reveal: preset.id) { Engine.configAdd(step) }
     }
 
     func remove(_ id: String) {
@@ -268,9 +285,11 @@ final class Store: ObservableObject {
     }
 
     // editRecipe 在后台跑一次 config 子命令，然后重读配方与状态；失败时把原因记在发起的那一行。
-    // 进行中的按钮在配方重读完、和新配方同时恢复，不会先恢复成可点、再消失。
+    // 配方和状态都读完再一起发布：预设从“可添加”消失的同时出现在“已添加”，进行中的按钮也和新配方同时恢复，
+    // 中间不会空一下或先恢复成可点。做成时 reveal 的来源标一下。
     private func editRecipe(
-        _ target: ActionTarget, _ action: String, _ edit: @escaping @Sendable () -> Result<Void, EngineError>
+        _ target: ActionTarget, _ action: String, reveal: String? = nil,
+        _ edit: @escaping @Sendable () -> Result<Void, EngineError>
     ) {
         guard !busy.contains(target) else { return }
         busy.insert(target)
@@ -278,12 +297,22 @@ final class Store: ObservableObject {
         Task.detached(priority: .userInitiated) {
             let result = edit()
             let listed = Engine.configList()
+            let status = Engine.runStatus()
             await MainActor.run {
                 self.busy.remove(target)
                 self.record(result, action, at: target)
                 if case let .success(steps) = listed { self.steps = steps }
-                self.refreshStatus()
+                self.reading.apply(status)
+                if case .success = result, let reveal { self.mark(reveal) }
             }
+        }
+    }
+
+    private func mark(_ id: String) {
+        justAdded = id
+        Task {
+            try? await Task.sleep(for: .seconds(Theme.Motion.Duration.addedHold))
+            if justAdded == id { justAdded = nil }
         }
     }
 

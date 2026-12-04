@@ -227,18 +227,35 @@ func DefaultPATH() string {
 	return brew + ":" + cur
 }
 
+// Which 按执行 step 时找命令的规则找 name：裸命令在 basePATH 各目录里找，带路径分隔符的直接看能不能执行。
+// 菜单栏 app 据此判断预设要的命令在不在这台 Mac 上，和真正运行时的结果一致。
+func Which(name, basePATH string) (string, bool) {
+	if strings.ContainsRune(name, filepath.Separator) {
+		if !isExecutable(name) {
+			return "", false
+		}
+		return name, true
+	}
+	path, err := lookPathIn(name, basePATH)
+	return path, err == nil
+}
+
 // lookPathIn 在给定 PATH（而非进程 ambient PATH）的各目录里查找可执行文件，返回绝对路径。
 func lookPathIn(name, pathEnv string) (string, error) {
 	for _, dir := range filepath.SplitList(pathEnv) {
 		if dir == "" {
 			continue
 		}
-		candidate := filepath.Join(dir, name)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		if candidate := filepath.Join(dir, name); isExecutable(candidate) {
 			return candidate, nil
 		}
 	}
 	return "", fmt.Errorf("%s 不在 %s 任一目录", name, pathEnv)
+}
+
+func isExecutable(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
 }
 
 // capBuffer 是只保留尾部 max 字节的有界 buffer：超过上限即丢弃最早内容并标记截断。

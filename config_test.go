@@ -88,3 +88,66 @@ func TestConfigAddCreatesMissingRecipe(t *testing.T) {
 		t.Errorf("recipes.toml does not contain the added step:\n%s", data)
 	}
 }
+
+// writeExec 写一个可执行的空脚本，目录不存在时一并建好。
+func writeExec(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// which 跑 horae config which，返回解析后的 {参数: 路径或 nil}。
+func which(t *testing.T, args ...string) map[string]*string {
+	t.Helper()
+	out, code := capture(t, "", func() int { return cmdConfig(append([]string{"which"}, args...)) })
+	if code != 0 {
+		t.Fatalf("config which exit = %d, want 0", code)
+	}
+	var found map[string]*string
+	if err := json.Unmarshal([]byte(out), &found); err != nil {
+		t.Fatalf("config which is not a JSON object: %v\n%s", err, out)
+	}
+	if len(found) != len(args) {
+		t.Fatalf("config which answered %d names, want %d: %s", len(found), len(args), out)
+	}
+	return found
+}
+
+func TestConfigWhichLooksOnTheRunnerPATH(t *testing.T) {
+	bin := t.TempDir()
+	writeExec(t, filepath.Join(bin, "fakebrew"), 0o755)
+	t.Setenv("PATH", bin)
+	found := which(t, "fakebrew", "definitely-not-a-real-binary-xyz")
+	if got := found["fakebrew"]; got == nil || *got != filepath.Join(bin, "fakebrew") {
+		t.Errorf("fakebrew = %v, want %s", got, filepath.Join(bin, "fakebrew"))
+	}
+	if got := found["definitely-not-a-real-binary-xyz"]; got != nil {
+		t.Errorf("missing command = %q, want null", *got)
+	}
+}
+
+func TestConfigWhichExpandsHomeInPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeExec(t, filepath.Join(home, ".cargo", "bin", "rustup"), 0o755)
+	writeExec(t, filepath.Join(home, ".local", "bin", "plain"), 0o644)
+	found := which(t, "$HOME/.cargo/bin/rustup", "$HOME/.local/bin/plain", "$HOME/.local/bin/absent")
+	if got := found["$HOME/.cargo/bin/rustup"]; got == nil || *got != filepath.Join(home, ".cargo", "bin", "rustup") {
+		t.Errorf("rustup = %v, want it under %s", got, home)
+	}
+	for _, name := range []string{"$HOME/.local/bin/plain", "$HOME/.local/bin/absent"} {
+		if got := found[name]; got != nil {
+			t.Errorf("%s = %q, want null", name, *got)
+		}
+	}
+}
+
+func TestConfigWhichWithoutNamesIsAUsageError(t *testing.T) {
+	if _, code := capture(t, "", func() int { return cmdConfig([]string{"which"}) }); code != 2 {
+		t.Errorf("config which without names exit = %d, want 2", code)
+	}
+}

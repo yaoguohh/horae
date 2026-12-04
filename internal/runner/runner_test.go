@@ -88,6 +88,37 @@ func TestRunResolvesBareCommandViaBasePATH(t *testing.T) {
 	}
 }
 
+// Which 和执行 step 时找命令是同一条规则：裸命令在 basePATH 里找，带路径分隔符的直接看能不能执行。
+func TestWhichFollowsTheRunnerRule(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "fakecmd")
+	plain := filepath.Join(dir, "plain")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plain, []byte("text"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		want string
+		ok   bool
+	}{
+		{"fakecmd", exe, true},
+		{"definitely-not-a-real-binary-xyz", "", false},
+		{exe, exe, true},
+		{plain, "", false},
+		{dir, "", false},
+		{filepath.Join(dir, "absent"), "", false},
+	}
+	for _, c := range cases {
+		got, ok := Which(c.name, "/nonexistent:"+dir)
+		if got != c.want || ok != c.ok {
+			t.Errorf("Which(%q) = %q, %v; want %q, %v", c.name, got, ok, c.want, c.ok)
+		}
+	}
+}
+
 func TestRunUnknownCommandFails(t *testing.T) {
 	r := ExecRunner{}
 	res := r.Run(context.Background(), recipe.Step{ID: "t", Command: []string{"definitely-not-a-real-binary-xyz"}}, time.Minute, "/usr/bin:/bin")

@@ -29,4 +29,19 @@ struct CadenceTests {
         #expect(Cadence("1d")?.sentence == "每天")
         #expect(Cadence("8h")?.sentence == "每 8 小时")
     }
+
+    // 引擎写回时化成能整除的最大单位（humanDuration），手写的 7d 和写回的 1w 是同一个周期。
+    @Test func normalizesToTheLargestWholeUnitLikeTheEngine() {
+        #expect(Cadence("7d") == Cadence(count: 1, unit: .week))
+        #expect(Cadence("7d")?.text == "1w")
+        #expect(Cadence("14d")?.sentence == "每 2 周")
+        #expect(Cadence("24h")?.sentence == "每天")
+        #expect(Cadence("120m") == Cadence(count: 2, unit: .hour))
+        #expect(Cadence("90m") == Cadence(count: 90, unit: .minute))
+        #expect(Cadence("3d")?.text == "3d")
+    }
+
+    @Test func absurdlyLongCadencesAreNotChoosable() {
+        #expect(Cadence("99999999999999999w") == nil)
+    }
 }

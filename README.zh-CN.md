@@ -81,15 +81,15 @@ timeout = "15m"
 notify  = "on_change"   # always | never | on_change | on_failure
 
 [[step]]
-id      = "brew"
+id      = "homebrew-formula"
 label   = "Homebrew"
 cadence = "3h"
-shell   = "brew update && brew upgrade && brew cleanup"
+shell   = "brew update && brew upgrade --formula && brew cleanup -s"
 
 [[step]]
-id      = "npm-globals"
-label   = "npm globals"
-cadence = "3h"
+id      = "npm-globals-ncu"
+label   = "npm 全局包"
+cadence = "1d"
 shell   = "npx npm-check-updates -g -u && npm update -g"
 ```
 
@@ -110,6 +110,8 @@ horae status          # 每源上次结果 + 距下次到期
 | `horae run --dry-run` | 只打印会跑什么，不执行 |
 | `horae status` | 渲染每源状态表 |
 | `horae run --config PATH` | 用其他 recipe 路径 |
+| `horae config which <命令名...>` | 按引擎运行来源时的 PATH 找命令，输出 `{命令名: 路径或 null}`（菜单栏 app 用它判断预设能不能在这台 Mac 上运行） |
+| `horae config list` / `add` / `remove <id>` | 读写 `recipes.toml` 里的来源（菜单栏 app 用） |
 
 `--only` / `--skip` 传不存在的 id 会非零退出（防拼写错被静默吞掉）。
 

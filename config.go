@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"horae/internal/paths"
 	"horae/internal/recipe"
+	"horae/internal/runner"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
 // configStep 是 app 侧的 step JSON 表示(cadence/timeout 用字符串如 "6h")。
@@ -24,7 +27,7 @@ type configStep struct {
 // cmdConfig：菜单栏 app 读写 recipe 的接口(方案甲：recipe.toml 是唯一配置)。
 func cmdConfig(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "用法: horae config <list|add|remove>")
+		fmt.Fprintln(os.Stderr, "用法: horae config <list|add|remove|which>")
 		return 2
 	}
 	switch args[0] {
@@ -34,6 +37,8 @@ func cmdConfig(args []string) int {
 		return configAdd()
 	case "remove":
 		return configRemove(args[1:])
+	case "which":
+		return configWhich(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "未知 config 子命令: %s\n", args[0])
 		return 2
@@ -111,6 +116,47 @@ func configRemove(args []string) int {
 	}
 	fmt.Println("已删除:", args[0])
 	return 0
+}
+
+// configWhich 按运行 step 时的 PATH 找每个参数，输出 {参数: 路径或 null}。菜单栏 app 用它判断预设要的命令
+// 在不在这台 Mac 上。参数是裸命令名，或以 $HOME/ 开头的路径（预设命令里补进 PATH 的位置，和 shell 一样展开）。
+func configWhich(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "用法: horae config which <命令名或 $HOME/路径...>")
+		return 2
+	}
+	base := runner.DefaultPATH()
+	found := make(map[string]*string, len(args))
+	for _, arg := range args {
+		found[arg] = nil
+		name, ok := expandHome(arg)
+		if !ok {
+			continue
+		}
+		if path, ok := runner.Which(name, base); ok {
+			found[arg] = &path
+		}
+	}
+	data, err := json.MarshalIndent(found, "", "  ")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "编码失败:", err)
+		return 1
+	}
+	fmt.Println(string(data))
+	return 0
+}
+
+// expandHome 把开头的 $HOME/ 换成家目录；没有家目录时 ok 为 false，这一项按找不到算。
+func expandHome(arg string) (string, bool) {
+	rest, ok := strings.CutPrefix(arg, "$HOME/")
+	if !ok {
+		return arg, true
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	return filepath.Join(home, rest), true
 }
 
 func toConfigStep(s recipe.Step) configStep {

@@ -1,0 +1,73 @@
+import Foundation
+@testable import Horae
+import Testing
+
+func preset(_ id: String, which: [String]? = nil, shell: String? = nil) -> Preset {
+    Preset(id: id, label: id, detail: "", which: which ?? [id], cadence: "1d", shell: shell ?? "\(id) upgrade")
+}
+
+func step(_ id: String, shell: String? = nil, command: [String]? = nil) -> ConfigStep {
+    ConfigStep(id: id, label: nil, cadence: "1d", command: command, shell: shell, timeout: nil, env: nil, enabled: nil)
+}
+
+struct PresetShelfTests {
+    @Test func hidesPresetsAlreadyInTheRecipeOrStatus() {
+        let shelf = PresetShelf(presets: [preset("a"), preset("b"), preset("c")],
+                                sourceIDs: ["a"], steps: [step("b", shell: "something else")], located: nil)
+        #expect(shelf.available.map(\.id) == ["c"])
+    }
+
+    // 照旧示例配好的来源 id 不同，命令相同（空白不计）也算已添加。
+    @Test func hidesPresetsWhoseCommandIsAlreadyAdded() {
+        let presets = [
+            preset("homebrew-cask", shell: "brew upgrade --cask || true"),
+            preset("pipx-upgrade-all", shell: "pipx upgrade-all"),
+            preset("npm-globals-ncu", shell: "npm update -g"),
+        ]
+        let steps = [step("brew-cask", shell: "  brew upgrade  --cask\n|| true "), step("pipx", command: ["pipx", "upgrade-all"])]
+        let shelf = PresetShelf(presets: presets, sourceIDs: ["brew-cask", "pipx"], steps: steps, located: nil)
+        #expect(shelf.available.map(\.id) == ["npm-globals-ncu"])
+        #expect(shelf.missing.isEmpty)
+    }
+
+    @Test func presetsWithNoCommandFoundAreMissing() {
+        let presets = [preset("brew"), preset("rustup", which: ["rustup", "$HOME/.cargo/bin/rustup"]), preset("pipx")]
+        let located: [String: String?] = [
+            "brew": "/opt/homebrew/bin/brew", "rustup": nil, "$HOME/.cargo/bin/rustup": "/tmp/h/.cargo/bin/rustup", "pipx": nil,
+        ]
+        let shelf = PresetShelf(presets: presets, sourceIDs: [], steps: [], located: located)
+        #expect(shelf.available.map(\.id) == ["brew", "rustup"])
+        #expect(shelf.missing.map(\.id) == ["pipx"])
+    }
+
+    // 还没查到或引擎查不了：不下结论，按数据里的顺序全部列为可添加。
+    @Test func unknownLocationsClaimNothing() {
+        let shelf = PresetShelf(presets: [preset("b"), preset("a")], sourceIDs: [], steps: [], located: nil)
+        #expect(shelf.available.map(\.id) == ["b", "a"])
+        #expect(shelf.missing.isEmpty)
+    }
+
+    @Test func missingPresetNamesItsCommand() {
+        let p = preset("cargo-install-update", which: ["cargo-install-update", "$HOME/.cargo/bin/cargo-install-update"])
+        #expect(p.missingNote == "找不到 cargo-install-update")
+    }
+
+    @Test func commandTextJoinsArgv() {
+        #expect(step("pipx", command: ["pipx", "upgrade-all"]).commandText == "pipx upgrade-all")
+        #expect(step("brew", shell: "brew upgrade").commandText == "brew upgrade")
+    }
+
+    @Test func bundledPresetsDecode() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../presets.json")
+        let presets = try JSONDecoder().decode([Preset].self, from: Data(contentsOf: url))
+        #expect(presets.count == 13)
+    }
+}
+
+struct CommandLocationTests {
+    // 命令名原样做键（不按 snake_case 改写），找不到的是 null。
+    @Test func locationsKeepNamesAndNulls() {
+        let data = Data(#"{"brew": "/opt/homebrew/bin/brew", "$HOME/.cargo/bin/cargo_x": null}"#.utf8)
+        #expect(Engine.locations(from: data) == ["brew": "/opt/homebrew/bin/brew", "$HOME/.cargo/bin/cargo_x": nil])
+    }
+}

@@ -210,7 +210,7 @@ struct PillLabel: View {
 
 // MARK: - 来源品牌图标
 
-/// 来源的品牌小图标（SourceIcon，按 id 关键字映射）。已停用的来源与未安装的预设去色并压淡。
+/// 来源的品牌小图标（SourceIcon，按 id 关键字映射）。已停用的来源与这台 Mac 上没找到命令的预设去色并压淡。
 struct SourceIconView: View {
     let id: String
     var size: CGFloat = Theme.Metric.sourceIcon

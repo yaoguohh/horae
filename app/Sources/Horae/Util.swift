@@ -126,7 +126,7 @@ enum Format {
     }
 }
 
-// Cadence：配方里的周期（“8h”“1d”“1w”）。引擎写回时总是化成最简短的单一单位。
+// Cadence：配方里的周期（“8h”“1d”“1w”）。引擎写回时总是化成能整除的最大单位，这里解析时也一样。
 struct Cadence: Equatable {
     var count: Int
     var unit: Unit
@@ -167,16 +167,19 @@ struct Cadence: Equatable {
     }
 
     /// 只认“正整数 + 单一单位”；“1h30m”这类组合周期返回 nil，界面只读显示原文。
+    /// 和引擎的 humanDuration 一样化成能整除的最大单位（7d → 1w），手写的和写回的显示成同一句。
     init?(_ text: String) {
         let digits = text.prefix { $0.isNumber }
         guard let n = Int(digits), n > 0, let u = Unit(rawValue: String(text.dropFirst(digits.count))) else { return nil }
-        self.init(count: n, unit: u)
+        let (total, overflow) = n.multipliedReportingOverflow(by: Int(u.seconds))
+        guard !overflow, let unit = Unit.allCases.reversed().first(where: { total % Int($0.seconds) == 0 }) else { return nil }
+        self.init(count: total / Int(unit.seconds), unit: unit)
     }
 
     var text: String { "\(count)\(unit.rawValue)" }
 
     var interval: TimeInterval { Double(count) * unit.seconds }
 
-    /// “每天”“每周”“每 7 天”“每 6 小时”。下拉、预设和句子里都用这一种写法。
+    /// “每天”“每周”“每 3 天”“每 6 小时”。下拉、预设和句子里都用这一种写法。
     var sentence: String { count == 1 ? "每\(unit.label)" : "每 \(count) \(unit.label)" }
 }

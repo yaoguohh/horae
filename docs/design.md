@@ -196,6 +196,8 @@ last_status     = "success"
 | `horae run --dry-run` | 只打印"本次会跑哪些 / 跳过哪些及原因"，不执行 |
 | `horae status` | 渲染每个 step 的上次结果 + 距下次到期 |
 | `horae --config <path>` | 覆盖 recipe 路径（全局 flag） |
+| `horae config list` / `add` / `remove <id>` | 菜单栏 app 读写 recipe 的接口：列出 step（JSON）、从 stdin 读一个 step JSON 写入、删除 |
+| `horae config which <命令名或 $HOME/路径...>` | 按运行 step 时的 PATH 找命令，输出 `{参数: 路径或 null}`；app 用它判断预设要的命令在不在这台 Mac 上 |
 
 `status` 输出示意：
 
@@ -209,13 +211,14 @@ pipx           —              未启用      —         —
 
 （"上次结果"只展示 state 里实有的 `last_status`/`last_exit_code`/`last_duration`——通用编排器不解析各更新器输出，不臆造"更新了几个包"这类它无从得知的信息。）
 
-CLI 用 stdlib `flag` + 手写子命令分发（仅 run/status 两个子命令，引入 cobra 是过度工程；若日后要 shell completion 再换，成本极低）。
+CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三个子命令，引入 cobra 是过度工程；若日后要 shell completion 再换，成本极低）。
 
 行为约定：
 
 - `--only`/`--skip` 传入 recipe 中不存在的 step id → 报错并 `exit 2`（防拼写错被静默吞成空跑 + `exit 0`）。
 - `enabled=false` 的 step 即便被 `--only` 点名也**不执行**（禁用优先于点名，`enabled=false` 表示永不跑）；提示会说明"--only 命中但已禁用"，避免"--only 了却没反应"的困惑。
 - 撞单实例锁（上一轮还在跑）→ `exit 0` + 提示，不计为失败 run。
+- `config which` 找命令的规则和 runner 执行 step 时相同：裸命令在 `DefaultPATH()`（前置 `/opt/homebrew/bin`）的各目录里找；含 `/` 的参数直接看能不能执行，开头的 `$HOME/` 先换成家目录（预设命令用 `export PATH="$HOME/...:$PATH"` 补进的位置这样写）。找不到或不可执行的是 `null`，整体仍 `exit 0`；不给参数 `exit 2`。
 - `recipes.toml` 不存在等同没有来源的空 recipe：`status`、`config list` 正常返回 0 个来源，`config add` 新建文件。解析错误带行列号（“第 N 行第 M 列”），菜单栏 app 原样显示。
 
 ---

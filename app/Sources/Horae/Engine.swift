@@ -22,18 +22,24 @@ struct ConfigStep: Codable, Identifiable {
     var timeout: String?
     var env: [String: String]?
     var enabled: Bool?
+
+    /// 命令的文字：shell 原文，或 argv 用空格连起来。管理来源的命令预览和预设比对都用它。
+    var commandText: String { shell ?? (command ?? []).joined(separator: " ") }
 }
 
-// Preset 是 app 内置的预设源(由 Mac 扫描产出)，供"添加源"勾选。
+// Preset 是随 app 打包的预设来源（app/presets.json，规则见 docs/presets.md），在管理来源里添加。
 struct Preset: Codable, Identifiable {
     var id: String
     var label: String
-    var manager: String
-    var installed: Bool
+    /// 一句话说更新什么。
     var detail: String
-    var shell: String
+    /// 要的命令：第一项是命令名，其余是命令自己补进 PATH 的位置（$HOME/.../命令名）。
+    var which: [String]
     var cadence: String
-    var note: String
+    var shell: String
+
+    /// 这台 Mac 上没找到时写在第二行的话。
+    var missingNote: String { Format.adjoin("找不到", which.first ?? id) }
 }
 
 /// 一次 horae 子进程调用的原始结果。
@@ -383,6 +389,21 @@ enum Engine {
 
     static func configRemove(_ id: String) -> Result<Void, EngineError> {
         classify(execute(["config", "remove", id])).map { _ in }
+    }
+
+    /// 预设要的命令在不在：交给 horae config which，按引擎运行来源时的 PATH 找（请在后台线程调用）。
+    static func configWhich(_ names: [String]) -> Result<[String: String?], EngineError> {
+        classify(execute(["config", "which"] + names)).flatMap { data in
+            guard let found = locations(from: data) else {
+                return .failure(.unexpected("引擎返回的命令位置无法解析"))
+            }
+            return .success(found)
+        }
+    }
+
+    /// config which 的输出 {参数: 路径或 null}。键是命令名和路径，用不做 snake_case 转换的解码器。
+    static func locations(from data: Data) -> [String: String?]? {
+        try? JSONDecoder().decode([String: String?].self, from: data)
     }
 
     static func loadPresets() -> [Preset] {
