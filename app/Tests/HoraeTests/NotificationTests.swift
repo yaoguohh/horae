@@ -5,7 +5,7 @@ import UserNotifications
 
 func stepReport(_ id: String, _ status: String = "success", label: String? = nil, duration: String = "48s") -> StepReport {
     StepReport(id: id, label: label ?? id, status: status, exitCode: status == "success" ? 0 : 1,
-               duration: duration, changes: [], outputTail: nil)
+               duration: duration, outputTail: nil)
 }
 
 func lastRun(_ steps: [StepReport], skipped: Int = 0, finishedAt: Date = fixedNow) -> LastRun {

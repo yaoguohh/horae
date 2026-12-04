@@ -77,15 +77,10 @@ struct RunNotice: Equatable {
         finishedAt = lastRun.finishedAt
     }
 
-    // 每步一行“来源 状态 · 耗时”；有包级变更(二期)则附加。
+    // 每步一行“来源 状态 · 耗时”。
     private static func line(_ step: StepReport, recovered: Bool) -> String {
         let state = recovered ? "已恢复" : word(step.status)
-        var line = "\(Format.adjoin(step.label, state)) · \(Format.duration(step.duration))"
-        if let first = step.changes.first, let from = first.from, let to = first.to {
-            let extra = step.changes.count > 1 ? " 等 \(step.changes.count) 项" : ""
-            line += "（\(first.name) \(from) → \(to)\(extra)）"
-        }
-        return line
+        return "\(Format.adjoin(step.label, state)) · \(Format.duration(step.duration))"
     }
 
     private static func word(_ status: String) -> String {

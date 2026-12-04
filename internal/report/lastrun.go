@@ -6,22 +6,14 @@ import (
 	"time"
 )
 
-// Change 是一个包级变更(二期由 per-step 解析填充；一期恒为空)。
-type Change struct {
-	Name string `json:"name"`
-	From string `json:"from,omitempty"`
-	To   string `json:"to,omitempty"`
-}
-
 // StepReport 是单个执行过的 step 的结果(跳过的 step 不入此列表)。
 type StepReport struct {
-	ID         string   `json:"id"`
-	Label      string   `json:"label"`
-	Status     string   `json:"status"`
-	ExitCode   int      `json:"exit_code"`
-	Duration   string   `json:"duration"`
-	Changes    []Change `json:"changes"`
-	OutputTail string   `json:"output_tail,omitempty"`
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	Status     string `json:"status"`
+	ExitCode   int    `json:"exit_code"`
+	Duration   string `json:"duration"`
+	OutputTail string `json:"output_tail,omitempty"`
 }
 
 // Summary 是本轮各结果计数。Ran = OK + Failed + Timeout。
@@ -69,7 +61,6 @@ func Build(results []orchestrator.StepResult, now time.Time) LastRun {
 			Status:     string(r.Status),
 			ExitCode:   r.ExitCode,
 			Duration:   r.Duration.Round(time.Second).String(),
-			Changes:    []Change{},
 			OutputTail: r.StderrTail,
 		})
 	}

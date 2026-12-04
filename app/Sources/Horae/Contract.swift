@@ -52,14 +52,7 @@ struct StepReport: Codable, Identifiable {
     var status: String
     var exitCode: Int
     var duration: String
-    var changes: [Change]
     var outputTail: String?
-}
-
-struct Change: Codable {
-    var name: String
-    var from: String?
-    var to: String?
 }
 
 // app 写、引擎读。

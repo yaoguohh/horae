@@ -26,9 +26,6 @@ func TestBuildLastRunCountsAndExcludesSkipped(t *testing.T) {
 	if lr.Steps[0].Label != "Homebrew" || lr.Steps[0].Duration != "41s" {
 		t.Errorf("step report = %+v", lr.Steps[0])
 	}
-	if lr.Steps[0].Changes == nil {
-		t.Error("changes should be non-nil empty slice in phase 1")
-	}
 	if lr.Steps[1].OutputTail != "boom" {
 		t.Errorf("failure output tail = %q", lr.Steps[1].OutputTail)
 	}
@@ -54,5 +51,10 @@ func TestWriteLastRunRoundTrip(t *testing.T) {
 		if _, ok := raw[key]; ok {
 			t.Errorf("last-run.json still carries %q", key)
 		}
+	}
+	// 引擎只知道命令的退出码和输出，拿不到包级变更；不写一个永远为空的字段。
+	step := raw["steps"].([]any)[0].(map[string]any)
+	if _, ok := step["changes"]; ok {
+		t.Error("last-run.json steps still carry changes")
 	}
 }

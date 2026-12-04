@@ -119,3 +119,18 @@ struct ControlFileTests {
         #expect(error.reason == "无法写入 pause.json：Permission denied")
     }
 }
+
+struct ContractTests {
+    // last-run.json 照引擎现在写的样子：每一步没有 changes（引擎拿不到包级变更，不写）。
+    @Test func lastRunDecodesWithoutChanges() throws {
+        let json = #"""
+        {"finished_at": "2026-12-04T10:00:00+08:00",
+         "summary": {"ran": 1, "ok": 0, "failed": 1, "timeout": 0, "skipped": 2},
+         "steps": [{"id": "rustup", "label": "Rust 工具链", "status": "failure", "exit_code": 1,
+                    "duration": "1m3s", "output_tail": "boom"}]}
+        """#
+        let lr = try Engine.decoder.decode(LastRun.self, from: Data(json.utf8))
+        #expect(lr.steps.map(\.id) == ["rustup"])
+        #expect(lr.steps.first?.outputTail == "boom")
+    }
+}
