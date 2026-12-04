@@ -29,7 +29,7 @@ final class Store: ObservableObject {
     @Published private(set) var reading = EngineReading()
     @Published var current: Current?
     @Published var lastRun: LastRun?
-    // queued：用户点了更新或重试、还没轮到的源。轮到它（成为 current 的运行步）后移出，
+    // queued：用户点了更新或重试、还没轮到的来源。轮到它（成为 current 的运行步）后移出，
     // 带它的那个进程结束时也一并移出（没轮到就结束的：停用、引擎报错）。只为 UI 展示"排队中" + 去重。
     @Published private(set) var queued: Set<String> = []
     /// 已经发出、还没有结果的改配置动作（添加预设、改周期、移除）。
@@ -267,7 +267,7 @@ final class Store: ObservableObject {
     }
 
     // reconcileQueue：当某步不再是"当前运行步"(切到下一步或整轮结束)即视为已跑完, 移出 queued。
-    // 只认 current 的运行步迁移, 不依赖时间戳, 故旧 last-run 不会误清, 仍在等待的源也保留。
+    // 只认 current 的运行步迁移, 不依赖时间戳, 故旧 last-run 不会误清, 仍在等待的来源也保留。
     private func reconcileQueue() {
         let nowStep = current?.running == true ? current?.step : nil
         if let prev = lastRunningStep, prev != nowStep {

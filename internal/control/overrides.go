@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-// Override 是单个源的 app 侧覆盖(目前仅 enabled)。
+// Override 是单个来源的 app 侧覆盖(目前仅 enabled)。
 type Override struct {
 	Enabled *bool `json:"enabled,omitempty"`
 }

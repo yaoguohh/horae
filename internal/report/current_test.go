@@ -48,3 +48,26 @@ func TestWriteAndClearCurrent(t *testing.T) {
 		t.Errorf("current.json perm = %v, want 0600", info.Mode().Perm())
 	}
 }
+
+// status 的文字版要知道正在跑哪个来源：读回写下的进度；文件还不存在时就是没有在跑。
+func TestReadCurrent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "current.json")
+	got, err := ReadCurrent(path)
+	if err != nil || got.Running {
+		t.Fatalf("missing current.json = %+v, %v; want not running, no error", got, err)
+	}
+	started := time.Date(2026, 6, 12, 10, 0, 0, 0, time.UTC)
+	if err := WriteCurrent(path, Current{Running: true, Step: "brew", Label: "Homebrew", Index: 1, Total: 2, StartedAt: started}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = ReadCurrent(path)
+	if err != nil || !got.Running || got.Step != "brew" || got.Index != 1 || !got.StartedAt.Equal(started) {
+		t.Errorf("ReadCurrent = %+v, %v", got, err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadCurrent(path); err == nil {
+		t.Error("a broken current.json should be an error")
+	}
+}

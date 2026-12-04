@@ -52,9 +52,11 @@ uninstall:
 app:
 	bash scripts/package-app.sh
 
-# App icon: regenerate app/AppIcon.icns (the H mark on a pale blue plate) from scripts/make-app-icon.swift.
+# App icon: regenerate app/AppIcon.icns (the H mark on a pale blue plate) from scripts/make-app-icon.swift,
+# and the README logo from it, so the two never drift apart.
 app-icon:
 	swift scripts/make-app-icon.swift app/AppIcon.icns
+	sips -s format png -Z 512 app/AppIcon.icns --out assets/logo.png
 
 # Installable disk image: Horae.app + an /Applications symlink, compressed (UDZO).
 dmg: app

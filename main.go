@@ -48,8 +48,9 @@ func usage() {
 	fmt.Fprint(os.Stderr, `horae — 统一更新编排器
 
 用法:
-  horae run     [--config PATH] [--only a,b] [--skip a,b] [--force] [--dry-run]
+  horae run     [--config PATH] [--only a,b] [--skip a,b] [--force] [--wait] [--dry-run]
   horae status  [--config PATH] [--json]
+  horae config  list | add | remove <id> | which <命令名...>
 `)
 }
 
@@ -191,10 +192,10 @@ func finishRun(logger *slog.Logger, results []orchestrator.StepResult) {
 	}
 }
 
-// reportResults 打印每个 step 结果到终端，并写结构化运行日志（失败/超时附 stderr 尾部）。
+// reportResults 把这一轮的结果按表打到终端，并写结构化运行日志（失败/超时附 stderr 尾部）。
 func reportResults(logger *slog.Logger, results []orchestrator.StepResult, dryRun bool) {
+	fmt.Print(report.RenderRun(results, dryRun))
 	for _, r := range results {
-		printResult(r, dryRun)
 		attrs := []any{
 			"id", r.Step.ID,
 			"status", string(r.Status),
@@ -248,8 +249,17 @@ func cmdStatus(args []string) int {
 	if *asJSON {
 		return printStatusJSON(rec, st, now)
 	}
-	fmt.Print(orchestrator.RenderStatus(rec, st, now))
+	fmt.Print(report.RenderStatus(rec, st, loadPause(), loadCurrent(), now))
 	return 0
+}
+
+// loadCurrent 读实时进度；读不了当作没有在跑，status 不因进度文件坏了而失败。
+func loadCurrent() report.Current {
+	c, err := report.ReadCurrent(paths.Current())
+	if err != nil {
+		return report.Current{}
+	}
+	return c
 }
 
 func printStatusJSON(rec recipe.Recipe, st state.State, now time.Time) int {
@@ -261,21 +271,6 @@ func printStatusJSON(rec recipe.Recipe, st state.State, now time.Time) int {
 	}
 	fmt.Println(string(data))
 	return 0
-}
-
-func printResult(r orchestrator.StepResult, dryRun bool) {
-	switch {
-	case dryRun && r.WouldRun:
-		fmt.Printf("[会跑] %s\n", r.Step.DisplayName())
-	case dryRun:
-		fmt.Printf("[跳过] %s（%s）\n", r.Step.DisplayName(), r.Reason)
-	case r.Status == state.StatusSkipped:
-		fmt.Printf("[跳过] %s（%s）\n", r.Step.DisplayName(), r.Reason)
-	case r.Tolerated:
-		fmt.Printf("[%s] %s（%s，退出码 %d，已容忍）\n", r.Status, r.Step.DisplayName(), r.Duration.Round(time.Second), r.ExitCode)
-	default:
-		fmt.Printf("[%s] %s（%s）\n", r.Status, r.Step.DisplayName(), r.Duration.Round(time.Second))
-	}
 }
 
 func exitCode(results []orchestrator.StepResult) int {

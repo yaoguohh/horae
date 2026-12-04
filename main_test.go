@@ -34,3 +34,17 @@ func TestReportResultsLogsToleratedFailureWithItsOutput(t *testing.T) {
 		t.Errorf("plain success line %q carries tolerated or output", lines[1])
 	}
 }
+
+// 终端里这一轮的结果是一张表，说法和 status 一样，不再是“[success] brew（48s）”。
+func TestReportResultsPrintsTheRunTable(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	results := []orchestrator.StepResult{
+		{Step: recipe.Step{ID: "homebrew-formula", Label: "Homebrew"}, Status: state.StatusSuccess, Duration: 48 * time.Second},
+		{Step: recipe.Step{ID: "pipx-upgrade-all", Label: "pipx 应用"}, Status: state.StatusSkipped, Reason: "已停用"},
+	}
+	out, _ := capture(t, "", func() int { reportResults(logger, results, false); return 0 })
+	want := "来源       结果  用时   原因\nHomebrew   成功  48 秒\npipx 应用  跳过  —      已停用\n"
+	if out != want {
+		t.Errorf("run output = %q, want %q", out, want)
+	}
+}

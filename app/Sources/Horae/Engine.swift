@@ -391,7 +391,7 @@ enum Engine {
         return dict
     }
 
-    // MARK: 源管理(config 命令读写 recipe.toml；方案甲)
+    // MARK: 来源管理(config 命令读写 recipe.toml；方案甲)
 
     // 以下三个同步跑，请在后台线程调用。
 

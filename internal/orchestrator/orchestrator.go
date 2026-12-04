@@ -37,7 +37,7 @@ type StepResult struct {
 	ExitCode   int
 	Duration   time.Duration
 	WouldRun   bool   // 仅 dry-run：本次会跑
-	Reason     string // 跳过原因（disabled / 未到期 / --skip / --only）
+	Reason     string // 跳过原因（已停用 / 未到期 / 已暂停 / --skip / --only）
 	StderrTail string // 子进程 stderr 尾部（有界），失败/超时时供日志诊断
 	// Tolerated：退出码非 0（127、126 除外），但来源设了 allow_failure，Status 记为成功。
 	Tolerated bool
@@ -117,11 +117,11 @@ func tolerated(step recipe.Step, res runner.Result) bool {
 func skipReason(step recipe.Step, entry state.Entry, opts Options, now time.Time) string {
 	if !step.IsEnabled() {
 		// disabled 优先于 --only（enabled=false 表示永不跑）；被 --only 点名时升级提示，
-		// 避免“--only 了却什么都没发生”的困惑。
+		// 避免“--only 了却什么都没发生”的困惑。用词和 status、app 一样是“已停用”。
 		if len(opts.Only) > 0 && slices.Contains(opts.Only, step.ID) {
-			return "--only 命中但该 step 已禁用，未执行"
+			return "已停用，--only 点名也不跑"
 		}
-		return "未启用"
+		return "已停用"
 	}
 	if len(opts.Only) > 0 && !slices.Contains(opts.Only, step.ID) {
 		return "不在 --only 内"

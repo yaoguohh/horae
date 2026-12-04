@@ -141,8 +141,13 @@ func TestRunOnlyHitDisabledStepReason(t *testing.T) {
 	if len(fr.ran) != 0 {
 		t.Error("disabled step must not run even if in --only")
 	}
-	if !strings.Contains(results[0].Reason, "禁用") {
+	// 跳过的原因和 status 同一个词：已停用。
+	if results[0].Reason != "已停用，--only 点名也不跑" {
 		t.Errorf("reason should explain disabled, got %q", results[0].Reason)
+	}
+	results, _ = Run(rec, state.State{}, Deps{Runner: fr, Now: func() time.Time { return now }}, Options{})
+	if results[0].Reason != "已停用" {
+		t.Errorf("a disabled step is skipped as 已停用, got %q", results[0].Reason)
 	}
 }
 

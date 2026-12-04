@@ -68,7 +68,7 @@ func Save(path string, s State) error {
 //   - 从未尝试过（attempt 与 success 均为零）→ 到期
 //   - 第一次失败/超时 → 立即到期：下一次检查重试一次，网络抖动这类一次性故障不用等一个周期
 //   - 重试过仍失败/超时 → 距上次尝试 >= cadence 才重试（按声明频率退避，
-//     避免持续失败的源在每次检查都重跑 + 发通知刷屏）。没记连续次数的旧 state 也按这条
+//     避免持续失败的来源在每次检查都重跑 + 发通知刷屏）。没记连续次数的旧 state 也按这条
 //   - 否则（上次成功）→ 距上次成功 >= cadence 才到期
 func IsDue(e Entry, cadence time.Duration, now time.Time) bool {
 	if e.LastAttemptAt.IsZero() && e.LastSuccessAt.IsZero() {

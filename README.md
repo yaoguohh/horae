@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.svg" width="104" alt="horae logo">
+  <img src="assets/logo.png" width="104" alt="horae logo">
 </p>
 
 <p align="center">
@@ -24,7 +24,7 @@
 ## Features
 
 - **Declarative recipe** — every update source is a `[[step]]` in `recipes.toml` (command or shell, cadence, timeout, env).
-- **One launchd trigger** — a single LaunchAgent wakes hourly; each source runs on its own `cadence` (anacron-style).
+- **One launchd trigger** — a single LaunchAgent checks every 5 minutes; each source runs on its own `cadence` (anacron-style).
 - **Sleep / shutdown catch-up** — due-ness is "time since last success", so overdue sources run on the next wake — no reliance on launchd's own catch-up.
 - **Retry, then backoff** — a failed source is retried once at the next check; if it fails again it retries on its cadence, not every tick (no notification spam).
 - **Safe subprocess execution** — per-step timeout, process-group kill (no hung interactive updaters), bounded output capture.
@@ -43,6 +43,7 @@
 ```bash
 git clone https://github.com/yaoguohh/horae.git
 cd horae
+mkdir -p ~/.config/horae
 cp recipes.toml.example ~/.config/horae/recipes.toml   # then edit it
 make install   # build binary → ~/.local/bin, generate & load the LaunchAgent
 ```
@@ -59,10 +60,18 @@ make install   # build binary → ~/.local/bin, generate & load the LaunchAgent
 Clicking a notification opens the popover; its "查看日志" (View log) button opens the in-app log at the round the notification reports. SwiftUI's `MenuBarExtra` has no API to open the popover from code, so the app uses [MenuBarExtraAccess](https://github.com/orchetect/MenuBarExtraAccess) (MIT). It and Sparkle are the app's only third-party dependencies.
 
 <p align="center">
-  <img src="assets/screenshot.png" width="300" alt="Horae menu bar app — live progress and per-source status">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-dark.png">
+    <img src="assets/screenshot-light.png" width="344" alt="Horae menu bar app: a source updating, and the status of every source">
+  </picture>
 </p>
 
-Download `Horae.dmg` from the [latest release](https://github.com/yaoguohh/horae/releases/latest), open it, and drag **Horae** to Applications. On first launch, right-click → Open once to clear Gatekeeper (the app is ad-hoc signed, not notarized). Or build from source:
+Download `Horae.dmg` from the [latest release](https://github.com/yaoguohh/horae/releases/latest), open it, and drag **Horae** to Applications. The app is ad-hoc signed and not notarized, so let it past Gatekeeper the first time:
+
+- macOS 14: Control-click (or right-click) Horae in Applications, choose Open, then Open again in the dialog.
+- macOS 15 and later: right-click → Open no longer does it. Open the app once; after it is blocked, go to System Settings → Privacy & Security and click Open Anyway under Security (it shows for about an hour after the attempt), then confirm with your login password.
+
+After that it opens normally. Or build from source:
 
 ```bash
 make app           # build Horae.app (release + embedded Sparkle, ad-hoc signed)
@@ -72,6 +81,8 @@ make install-app   # build + copy to ~/Applications
 The app reads and writes the same `~/.config/horae/recipes.toml`, so install the engine (`make install`) too — the app is a frontend, not a replacement.
 
 **Auto-update.** The app updates itself via [Sparkle](https://sparkle-project.org): it checks the appcast in the background and offers a manual check with the "检查新版本" (Check for updates) button at the bottom of Settings. Updates are verified with Sparkle's EdDSA signatures, so no Apple notarization is required.
+
+**Upgrade order.** Let the app update first (Sparkle), then pull the repo and run `make install` again to update the engine and the LaunchAgent. A new app reads files written by an older engine; an older app cannot read the `last-run.json` a newer engine writes.
 
 ## Quick start
 
@@ -97,19 +108,21 @@ shell   = "npx npm-check-updates -g -u && npm update -g"
 ```bash
 horae run --dry-run   # show what would run, execute nothing
 horae run --force     # run everything now
-horae status          # last result + time until next run, per source
+horae status          # last run, result and earliest next run, per source
 ```
 
 ## Commands
 
 | Command | Description |
 |---|---|
-| `horae run` | Run every due source (this is what launchd calls) |
+| `horae run` | Run every due source (this is what launchd calls), then list each source's result, duration and reason, worded like `status` (in Chinese) |
 | `horae run --force` | Run all enabled sources now, ignoring cadence |
 | `horae run --only a,b` | Run only these sources, ignoring cadence |
 | `horae run --skip a,b` | Run all due sources except these |
+| `horae run --wait` | If the previous run is still going, wait for it instead of skipping (the menu bar app's manual updates use this) |
 | `horae run --dry-run` | Print what would run; execute nothing |
-| `horae status` | Render the per-source status table |
+| `horae status` | List each source's last run, result, duration and earliest next run, with a line above the table while an update runs or updates are paused (worded in Chinese, like the menu bar app) |
+| `horae status --json` | The same status as JSON (read by the menu bar app) |
 | `horae run --config PATH` | Use an alternate recipe path |
 | `horae config which <name...>` | Look commands up on the PATH the engine runs sources with; prints `{name: path or null}` (the menu bar app uses it to tell whether a preset can run on this Mac) |
 | `horae config list` / `add` / `remove <id>` | Read and write the sources in `recipes.toml` (used by the menu bar app) |
@@ -146,8 +159,8 @@ The recipe lives at `~/.config/horae/recipes.toml` (`$XDG_CONFIG_HOME` respected
 
 Trigger frequency and "should this source run" are decoupled:
 
-- A single LaunchAgent wakes `horae run` every hour (`StartInterval`).
-- For each step, horae checks `now - last_success >= cadence`. A `cadence = "3h"` source runs roughly every 3h even though the trigger fires hourly.
+- A single LaunchAgent wakes `horae run` every 5 minutes (`StartInterval 300`). The installed `~/Library/LaunchAgents/com.user.horae.plist` decides: v0.1.2 and earlier installed an hourly one; run `make install` again to get the current template.
+- For each step, horae checks `now - last_success >= cadence`. A check with nothing due reads the state and exits; a `cadence = "3h"` source still runs roughly every 3h although the check comes every 5 minutes.
 - Because due-ness is based on *time since last success* (anacron-style, not a fixed wall-clock time), a machine that slept or was powered off simply runs overdue sources on the next wake — catch-up needs no special scheduler support.
 - A single-instance file lock prevents overlapping runs; a contended run exits cleanly and is not counted as a failure.
 
@@ -164,7 +177,7 @@ brew untap homebrew/autoupdate   # `delete` removes the agent but NOT the tap; a
 ## Development
 
 ```bash
-make check   # go vet + golangci-lint + go test
+make check   # go vet + golangci-lint + go test + the menu bar app's swift test
 make fmt     # gofumpt + goimports
 ```
 

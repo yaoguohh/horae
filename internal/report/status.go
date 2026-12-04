@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// SourceView 是 status --json 中单个源的合成视图(recipe + state)。
+// SourceView 是 status --json 中单个来源的合成视图(recipe + state)。
 // Enabled 已反映 overrides(调用方在传入前应用过 overrides)。
 type SourceView struct {
 	ID            string     `json:"id"`

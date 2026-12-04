@@ -46,7 +46,7 @@ func LastRun() string { return filepath.Join(stateDir(), "last-run.json") }
 // Pause 是 app 写、引擎读的全局暂停状态。
 func Pause() string { return filepath.Join(stateDir(), "pause.json") }
 
-// Overrides 是 app 写、引擎读的每源覆盖(enabled)。统一 JSON 便于 Swift Codable。
+// Overrides 是 app 写、引擎读的每个来源的覆盖(enabled)。统一 JSON 便于 Swift Codable。
 func Overrides() string { return filepath.Join(stateDir(), "overrides.json") }
 
 // LogDir：日志目录 ~/Library/Logs/horae。

@@ -1,5 +1,5 @@
-// Package report 持有引擎写、菜单栏 app 读的输出(实时进度 / 最近结果 / status 视图)。
-// 全部 JSON，原子写(temp + rename)避免 app 读到半截；权限 0600 目录 0700。
+// Package report 持有引擎写、菜单栏 app 读的输出(实时进度 / 最近结果 / status 视图)，以及 status 视图的文字版。
+// 文件全部 JSON，原子写(temp + rename)避免 app 读到半截；权限 0600 目录 0700。
 package report
 
 import (

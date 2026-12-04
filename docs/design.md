@@ -1,9 +1,9 @@
 # horae — 统一更新编排器 · 设计文档
 
-- 状态: 设计已审批，待落实现规划
+- 状态: 已实现；文档随代码更新，和代码对不上时以代码为准
 - 语言: Go 1.26
-- 平台: macOS (Apple Silicon, Tahoe)，个人单机
-- 更新日期: 2026-05-29
+- 平台: macOS（Apple Silicon 或 Intel），个人单机
+- 更新日期: 2026-12-04
 
 ---
 
@@ -17,10 +17,10 @@
 **真实问题不是"没跑"，而是观测割裂 + 扩展成本高**：
 
 1. **观测割裂**：两套互不相干的日志约定。npm 脚本把日志 `>>` 写进 `npm-globals-autoupdate.log`，但其 launchd 的 `StandardOutPath`/`StandardErrorPath` 指向另两个文件（`*.stdout.log`/`*.stderr.log`，长期 0 字节），查这两个文件会误以为"从没跑过"。没有任何"谁、何时、更新了啥、跑没跑"的统一视图。
-2. **扩展成本高**：每加一个更新源（pipx / cargo / rustup / gcloud …）就要另写一套 plist + 脚本 + 日志约定，碎片只增不减。
+2. **扩展成本高**：每加一个来源（pipx / cargo / rustup / gcloud …）就要另写一套 plist + 脚本 + 日志约定，碎片只增不减。
 3. **通知易错过**：`display notification` 横幅一闪而过，勿扰模式直接吞掉。
 
-`horae` 的价值主张是**收编碎片**：用一份配置统一描述所有"命令式更新源"，单个 launchd 触发器驱动，统一日志 + 统一通知 + 一个 `status` 子命令一眼看清状态。
+`horae` 的价值主张是**收编碎片**：用一份配置统一描述所有“敲个命令做更新”的来源，单个 launchd 触发器驱动，统一日志 + 统一通知 + 一个 `status` 子命令一眼看清状态。
 
 ---
 
@@ -28,11 +28,11 @@
 
 ### 目标
 
-- 一份 TOML recipe 描述任意数量的"更新源"，每个源带自己的频率（cadence）、超时、环境。
+- 一份 TOML recipe 描述任意数量的来源，每个来源带自己的频率（cadence）、超时、环境。
 - **单个 launchd LaunchAgent** 作为唯一触发器；工具每次 run 一次即退出，不常驻。
-- 各源按自己的 cadence 自决是否该跑（anacron 模型），机器睡眠/关机错过的，开机后自动补跑。
-- 跨运行的持久状态：每个源记录上次成功时间、退出码、耗时、结果。
-- `horae status` 一眼看清每个源的上次结果与距下次到期时间。
+- 每个来源按自己的 cadence 自决是否该跑（anacron 模型），机器睡眠/关机错过的，开机后自动补跑。
+- 跨运行的持久状态：每个来源记录上次成功时间、退出码、耗时、结果。
+- `horae status` 一眼看清每个来源的上次、结果与下次最早可能运行的时刻。
 - 统一结构化运行日志，路径单一、可直接 grep。
 - 单静态二进制（macOS 等同零运行时依赖），装一次长期不腐。
 - 收编现有 brew + npm 两个组件，卸载其旧 launchd agent。
@@ -62,7 +62,7 @@
 
 **Rust 与 Go 本质平手**（两者在 macOS 都动态链接系统 libSystem，苹果不支持 fully-static，等同零运行时依赖；通知两边务实解都回到 spawn osascript，不构成区分）。选 **Go** 的决胜理由：
 
-1. **维护成本是隐藏最高权重**：工具小、solo 维护、偶尔回来加源。Go 语法极小、`os/exec`+`context` 与熟悉的 Python `subprocess.run` 同构，几个月后仍一眼读懂；Rust borrow checker 是每次回来都付的税。
+1. **维护成本是隐藏最高权重**：工具小、solo 维护、偶尔回来加来源。Go 语法极小、`os/exec`+`context` 与熟悉的 Python `subprocess.run` 同构，几个月后仍一眼读懂；Rust borrow checker 是每次回来都付的税。
 2. **平手项 Go 不输**：Go 1 兼容承诺 track record 更久；`go build`/`gofmt`/`go test` 零配置（无 venv/无 bundler/无 edition 顾虑）；`log/slog` 自带结构化日志。
 3. **超时 Go 更省**：`exec.CommandContext` + `WaitDelay` 是 stdlib 一等公民，无需外部依赖。
 
@@ -74,7 +74,7 @@
 
 ## 4. 核心概念
 
-- **step（更新源）**：一个可执行的更新动作，由 recipe 中一个 `[[step]]` 表描述。最小单元。
+- **step（来源）**：一个可执行的更新动作，由 recipe 中一个 `[[step]]` 表描述。最小单元。
 - **recipe**：`recipes.toml`，一组 step + 全局默认值。
 - **cadence（频率）**：该 step 期望多久跑一次，humantime 字符串（`6h`/`8h`/`1d`/`7d`）。
 - **state（状态）**：`state.toml`，每个 step 一条跨运行记录。既是 cadence 判定依据，又是可观测性数据源。
@@ -85,9 +85,9 @@
 ## 5. 架构与数据流
 
 ```
-launchd LaunchAgent (StartInterval 3600s + RunAtLoad)
+launchd LaunchAgent (StartInterval 300s + RunAtLoad)
         │  · LaunchAgent(用户会话)：以当前用户身份运行
-        │  · 频率(1h)略密于最短 cadence(6h)，保证睡醒后及时补跑、又不真高频更新
+        │  · 每 5 分钟检查一次，远短于任何 cadence：到期的来源很快就跑；没有到期的来源时读完 state 就退出，不真高频更新
         ▼
    horae run                      ← 跑一次即退出，不常驻
         │
@@ -118,21 +118,21 @@ launchd LaunchAgent (StartInterval 3600s + RunAtLoad)
 timeout = "10m"          # 每个 step 默认超时
 
 [[step]]
-id      = "brew"
-label   = "Homebrew 公式与 Cask"
-cadence = "6h"
-command = ["/opt/homebrew/bin/brew", "upgrade"]
+id      = "homebrew-formula"
+label   = "Homebrew"
+cadence = "3h"
+shell   = "brew update && brew upgrade --formula && brew cleanup -s"
 
 [[step]]
-id      = "npm-globals"
+id      = "npm-globals-ncu"
 label   = "npm 全局包"
-cadence = "8h"
+cadence = "1d"
 shell   = "npx npm-check-updates -g -u && npm update -g"
 # npm/node 不在 launchd PATH 时用 env 注入（如自定义 prefix ~/.npm-global）：
 # env   = { PATH = "$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/bin:/bin" }
 
 [[step]]
-id      = "pipx"
+id      = "pipx-upgrade-all"
 label   = "pipx 应用"
 cadence = "1d"
 command = ["pipx", "upgrade-all"]
@@ -163,14 +163,14 @@ duration 字符串支持 `s/m/h/d/w`（`time.ParseDuration` 原生支持到 `h`�
 默认位置 `~/.local/state/horae/state.toml`（XDG 风格；目录自动创建）。
 
 ```toml
-[brew]
+[homebrew-formula]
 last_attempt_at = 2026-05-29T07:22:24+08:00
 last_success_at = 2026-05-29T07:22:24+08:00
 last_exit_code  = 0
 last_duration   = "41s"
-last_status     = "success"      # success | failure | timeout | skipped | never
+last_status     = "success"      # success | failure | timeout；从没跑过的来源没有这一节
 
-[npm-globals]
+[npm-globals-ncu]
 last_attempt_at = 2026-05-29T05:58:01+08:00
 last_success_at = 2026-05-29T05:58:01+08:00
 last_exit_code  = 0
@@ -189,13 +189,14 @@ last_status     = "success"
 | 命令 | 作用 |
 |---|---|
 | `horae run` | launchd 入口：遍历所有到期 step 并执行 |
-| `horae run --only brew,npm-globals` | 只跑指定 step（忽略 cadence，立即跑） |
-| `horae run --skip pipx` | 跑除指定外的到期 step |
+| `horae run --only homebrew-formula,npm-globals-ncu` | 只跑指定 step（忽略 cadence，立即跑） |
+| `horae run --skip pipx-upgrade-all` | 跑除指定外的到期 step |
 | `horae run --force` | 跑所有 enabled step（忽略 cadence） |
-| `horae run --dry-run` | 只打印"本次会跑哪些 / 跳过哪些及原因"，不执行 |
-| `horae status` | 渲染每个 step 的上次结果 + 距下次到期 |
+| `horae run --wait` | 撞单实例锁时排队，等上一轮结束再跑（菜单栏 app 的手动更新用它）；不加时撞锁直接跳过 |
+| `horae run --dry-run` | 只列出这一轮会跑哪些、跳过哪些及原因，不执行 |
+| `horae status` | 列出每个来源的上次、结果、用时和下次最早；正在更新、已暂停时在表格上方各写一行 |
 | `horae status --json` | 菜单栏 app 的主数据源：`paused`、`paused_until`，每个来源的 `id`、`label`、`enabled`、`status`、`last_success_at`、`last_duration`、`last_exit_code`、`failure_streak`、`next_due_at`、`due`。`failure_streak` 是 state 里的连续未成功次数（§7），没失败过是 0；app 的“连续 N 次”读它，不翻日志去数（日志只留 14 天） |
-| `horae --config <path>` | 覆盖 recipe 路径（全局 flag） |
+| `horae run --config <path>` / `horae status --config <path>` | 换一份 recipe；`config` 子命令只读写默认位置 |
 | `horae config list` / `add` / `remove <id>` | 菜单栏 app 读写 recipe 的接口：列出 step（JSON）、从 stdin 读一个 step JSON 写入、删除 |
 | `horae config which <命令名或 $HOME/路径...>` | 按运行 step 时的 PATH 找命令，输出 `{参数: 路径或 null}`；app 用它判断预设要的命令在不在这台 Mac 上 |
 
@@ -203,20 +204,43 @@ last_status     = "success"
 
 ```
 $ horae status
-源             上次成功        上次结果   耗时      距下次到期
-brew           今天 07:22      ok         41s       5h12m
-npm-globals    今天 05:58      ok         4m15s     6h45m
-pipx           —              未启用      —         —
+正在更新 Homebrew Cask（第 1/2 项，已用 1 分 16 秒）
+
+来源           上次   结果      用时        下次最早
+Homebrew       15:57  成功      48 秒       23:57（7 小时后）
+Homebrew Cask  12-03  正在更新  1 分 16 秒  —
+npm 全局包     16:08  超时      15 分钟     明天 16:08（23 小时后）
+Rust 工具链    12-03  失败      1 分 03 秒  12-10（5 天后）
+pipx 应用      11-17  已停用    —           —
 ```
 
-（"上次结果"只展示 state 里实有的 `last_status`/`last_exit_code`/`last_duration`——通用编排器不解析各更新器输出，不臆造"更新了几个包"这类它无从得知的信息。）
+- 表格只写 state 里实有的事实：上次（成功的是上次成功，未成功的是那次尝试）、结果、用时都取自 `last_*` 字段，下次最早和 `status --json` 同一份算法。通用编排器不解析各更新器输出，不臆造"更新了几个包"这类它无从得知的信息。
+- 用词与时间写法照菜单栏 app 的来源表：今天只写时刻，明天写“明天 16:08”，其余写“12-03”，下次最早后面括出还有多久；用时写“1 分 03 秒”“15 分钟”。同一套说法在 Go（`internal/report/statustext.go`）和 Swift（`Board.swift`、`Util.swift`）各写一份，改一边要改另一边。
+- 表格上方只写两件事实：正在更新（取自 `current.json`）、自动更新暂停到何时（取自 `pause.json`，暂停期间下次最早顺延到暂停结束，无限期暂停写“已暂停”）。不写“全部正常”“2 项需要处理”这类总述，那是 app 头部按优先级挑的。没有来源时只写“还没有来源”。
+- 列宽按内容算，汉字和全角符号算两列。`--json` 的字段不随文字版变。
+
+`horae run` 跑完打一张表，说法和 `status` 的表一样：
+
+```
+$ horae run --force
+来源           结果          用时        原因
+Homebrew       成功          48 秒
+Homebrew Cask  失败，已容忍  3 分 12 秒  退出码 1
+npm 全局包     超时          15 分钟
+Rust 工具链    失败          1 分 03 秒  退出码 1
+pipx 应用      跳过          —           已停用
+```
+
+- 结果是成功、失败、超时、“失败，已容忍”（设了 `allow_failure`）、跳过；`--dry-run` 时是会跑、跳过，没有用时这一列。
+- 原因写退出码的说法（127 是“找不到命令”，126 是“命令无法执行”，其余“退出码 1”，和 app 一样）或跳过的原因（已停用、未到期、已暂停、不在 --only 内、--skip）。没有一行要写原因时，这一列整列不画。
+- launchd 起的那一轮，这张表写进 `~/Library/Logs/horae/launchd.out.log`；结构化的运行日志另写在 `run-YYYYMMDD.log`。
 
 CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三个子命令，引入 cobra 是过度工程；若日后要 shell completion 再换，成本极低）。
 
 行为约定：
 
 - `--only`/`--skip` 传入 recipe 中不存在的 step id → 报错并 `exit 2`（防拼写错被静默吞成空跑 + `exit 0`）。
-- `enabled=false` 的 step 即便被 `--only` 点名也**不执行**（禁用优先于点名，`enabled=false` 表示永不跑）；提示会说明"--only 命中但已禁用"，避免"--only 了却没反应"的困惑。
+- `enabled=false` 的 step 即便被 `--only` 点名也**不执行**（禁用优先于点名，`enabled=false` 表示永不跑）；原因写“已停用，--only 点名也不跑”，避免“--only 了却没反应”的困惑。
 - 撞单实例锁（上一轮还在跑）→ `exit 0` + 提示，不计为失败 run。
 - `config which` 找命令的规则和 runner 执行 step 时相同：裸命令在 `DefaultPATH()`（补齐标准目录，见第 10 节第 1 条）的各目录里找；含 `/` 的参数直接看能不能执行，开头的 `$HOME/` 先换成家目录（预设命令用 `export PATH="$HOME/...:$PATH"` 补进的位置这样写）。找不到或不可执行的是 `null`，整体仍 `exit 0`；不给参数 `exit 2`。
 - `recipes.toml` 不存在等同没有来源的空 recipe：`status`、`config list` 正常返回 0 个来源，`config add` 新建文件。解析错误带行列号（“第 N 行第 M 列”），菜单栏 app 原样显示。
@@ -240,7 +264,7 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
     <string>__HOME__/.local/bin/horae</string>
     <string>run</string>
   </array>
-  <key>StartInterval</key>    <integer>3600</integer>
+  <key>StartInterval</key>    <integer>300</integer>
   <key>RunAtLoad</key>        <true/>
   <key>EnvironmentVariables</key>
   <dict>
@@ -256,10 +280,10 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 
 ### cadence 判定与补跑
 
-- launchd 每 1h 唤起一次 `horae run`；工具对每个 step 比较 `now - last_success_at >= cadence` 才跑。`cadence=6h` 的源即使每小时被戳也只 6h 跑一次。
-- **失败后先重试一次，再按 cadence 退避**：第一次未成功（`failure_streak` 为 1）时立即到期，下一次检查重试一次，网络抖动这类一次性故障不用等一个周期；还不成功就按 cadence 退避，距上次尝试满 cadence 才再试，持续失败的源不会每次检查都重跑、刷屏通知。等着重试的那一次没有确定的到期时刻（取决于下一次检查），`status --json` 不给 `next_due_at`、`due` 为 true。没记连续次数的旧 state 直接按 cadence 退避。
+- launchd 每 5 分钟唤起一次 `horae run`；工具对每个 step 比较 `now - last_success_at >= cadence` 才跑。`cadence=6h` 的来源即使每 5 分钟被戳一次也只 6h 跑一次。实际间隔以装好的 `~/Library/LaunchAgents/com.user.horae.plist` 为准：v0.1.2 及更早装的是 3600 秒，重跑 `make install` 换成新模板（菜单栏 app 判断“自动检查很久没有运行”时也读这个值）。
+- **失败后先重试一次，再按 cadence 退避**：第一次未成功（`failure_streak` 为 1）时立即到期，下一次检查重试一次，网络抖动这类一次性故障不用等一个周期；还不成功就按 cadence 退避，距上次尝试满 cadence 才再试，持续失败的来源不会每次检查都重跑、刷屏通知。等着重试的那一次没有确定的到期时刻（取决于下一次检查），`status --json` 不给 `next_due_at`、`due` 为 true。没记连续次数的旧 state 直接按 cadence 退避。
 - **补跑不依赖 launchd**：判定基于"距上次成功多久"而非"某绝对时刻是否到过"，所以机器睡眠/关机错过后，开机下次唤起时所有 overdue step 自动补跑。（已知 launchd 局限：`StartInterval` 睡眠错过直接丢、关机两种 key 都不补——正因如此把补跑放进工具的 cadence 判定。）
-- launchd 频率（1h）设得略密于最短 cadence（6h），保证睡醒后及时补跑，又不会真的高频跑实际更新。
+- launchd 间隔（5 分钟）远短于任何 cadence：到期的来源、睡醒后要补跑的来源、失败后等着重试的那一次，最多等 5 分钟。每小时一次时，到期的来源最多要等一小时，比 30 分钟这样的 cadence 还长。没有到期的来源时 `horae run` 读完 state 立即退出，检查很便宜；实际更新频率仍由各来源的 cadence 决定。
 
 ---
 
@@ -267,7 +291,7 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 
 先例反复踩的坑，全部预先堵上：
 
-1. **PATH 注入与裸命令解析**：launchd 下环境近乎空（`brew: command not found` 经典坑）。plist `EnvironmentVariables` 设 PATH；工具用 `DefaultPATH()` 作为 basePATH 注入子进程 env：当前 PATH 缺哪个标准目录补哪个（`/opt/homebrew/bin`、`/opt/homebrew/sbin`、`/usr/local/bin`、`/usr/bin`、`/bin`、`/usr/sbin`、`/sbin`，补的目录按这个顺序插在后面第一个已有的标准目录之前），launchd 起的那一轮和菜单栏 app 起的那一轮（图形界面的 PATH 只有系统目录）找到的是同一批命令。**关键**：`exec.LookPath` 只读进程 ambient PATH、不读 `cmd.Env`，所以 runner 对裸命令（不含 `/`）**显式在 basePATH 各目录里查找二进制**再用绝对路径执行，使注入的 PATH 真正生效。二进制在 `~/.local/bin`/`~/.cargo/bin` 等**非标准目录**的源，recipe 用**绝对路径**（如 npm 步骤），不要依赖裸命令解析。argv 形式的命令找不到时记退出码 127、找到了不能执行时记 126（和 shell 的约定一致，shell 形式的来源本来就是这样），原因写进 stderr 尾部。
+1. **PATH 注入与裸命令解析**：launchd 下环境近乎空（`brew: command not found` 经典坑）。plist `EnvironmentVariables` 设 PATH；工具用 `DefaultPATH()` 作为 basePATH 注入子进程 env：当前 PATH 缺哪个标准目录补哪个（`/opt/homebrew/bin`、`/opt/homebrew/sbin`、`/usr/local/bin`、`/usr/bin`、`/bin`、`/usr/sbin`、`/sbin`，补的目录按这个顺序插在后面第一个已有的标准目录之前），launchd 起的那一轮和菜单栏 app 起的那一轮（图形界面的 PATH 只有系统目录）找到的是同一批命令。**关键**：`exec.LookPath` 只读进程 ambient PATH、不读 `cmd.Env`，所以 runner 对裸命令（不含 `/`）**显式在 basePATH 各目录里查找二进制**再用绝对路径执行，使注入的 PATH 真正生效。二进制在 `~/.local/bin`/`~/.cargo/bin` 等**非标准目录**的来源，recipe 用**绝对路径**（如 npm 步骤），不要依赖裸命令解析。argv 形式的命令找不到时记退出码 127、找到了不能执行时记 126（和 shell 的约定一致，shell 形式的来源本来就是这样），原因写进 stderr 尾部。
 2. **单实例锁**：state 目录下 `horae.lock`，`syscall.Flock(LOCK_EX|LOCK_NB)`；拿不到锁说明上一轮还在跑，本次以 `exit 0` 退出（不计为失败 run），不阻塞、不并发写 state。
 3. **超时 + 防交互挂起**：每 step `exec.CommandContext(ctx,…)` + `cmd.WaitDelay`；`cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}` 建进程组，超时 `syscall.Kill(-pgid, SIGKILL)` 整组杀（brew/npm 常 fork 孙进程）；`cmd.Stdin = nil`（exec 默认接 /dev/null）防更新器等 y/n 无限挂起；summary 标 `timeout`。
 4. **网络失败不算成功**：拉取失败计入 `last_status` 但不更新 `last_success_at`；下一次检查重试一次，再不成功按 cadence 退避（§9）。
@@ -299,26 +323,33 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 ## 12. 项目布局
 
 ```
-~/Work/ai/horae/
+horae/
   go.mod                       module horae
-  main.go                      flag 解析 + 子命令分发
-  cmd/
-    run.go                     run 子命令编排逻辑
-    status.go                  status 子命令渲染
+  main.go                      flag 解析 + 子命令分发（run / status）
+  config.go                    config 子命令（list / add / remove / which，菜单栏 app 用）
+  currentwriter.go             run 期间节流写实时进度 current.json
   internal/
-    recipe/recipe.go           recipes.toml → []Step（go-toml/v2，强类型）
-    recipe/duration.go         humantime s/m/h/d/w 解析
-    runner/runner.go           os/exec + context + WaitDelay + 进程组 + 超时
-    state/state.go             state.toml 读写 + cadence 判定
-    lock/lock.go               flock 单实例
+    recipe/                    recipes.toml → []Step（go-toml/v2，强类型）、humantime s/m/h/d/w 解析、写回
+    state/                     state.toml 读写 + cadence 判定（IsDue / NextDue）
+    runner/                    os/exec + context + WaitDelay + 进程组 + 超时 + PATH 补齐
+    orchestrator/              编排：cadence / force / only / skip / dry-run / 暂停
+    report/                    引擎写、app 读的 JSON（current / last-run / status）+ status 文字版
+    control/                   app 写、引擎读的 JSON（pause / overrides）
+    logs/                      运行日志轮转（留 14 天）
+    lock/                      flock 单实例
+    paths/                     XDG + ~/Library/Logs 路径
+  app/                         SwiftUI 菜单栏 app（Swift Package，测试在 app/Tests）
   recipes.toml.example
-  deploy/com.user.horae.plist 单 LaunchAgent 模板
-  Makefile                     build / install(拷二进制到 ~/.local/bin + 装 plist)
+  deploy/com.user.horae.plist  单 LaunchAgent 模板
+  scripts/                     打包 app、生成 app 图标、发版
+  Makefile                     build / check / install(拷二进制到 ~/.local/bin + 装 plist) / app / release
   docs/design.md               本文件
-  README.md
+  docs/presets.md              预设的字段与收录规则
+  docs/ui/                     菜单栏弹窗的设计文档与原型
+  README.md / README.zh-CN.md
 ```
 
-依赖：标准库 `os/exec`+`context`+`flag`+`log/slog`+`syscall`；唯一外部依赖 `github.com/pelletier/go-toml/v2`（recipe + state 解析）。核心逻辑放 `internal/`、CLI 做薄前端，为未来 TUI（charmbracelet/bubbletea）留门。
+依赖：引擎用标准库 `os/exec`+`context`+`flag`+`log/slog`+`syscall`，唯一外部依赖 `github.com/pelletier/go-toml/v2`（recipe + state 解析）。菜单栏 app 的第三方依赖是 Sparkle（自更新）和 MenuBarExtraAccess（点通知时打开弹窗），声明在 `app/Package.swift`，用到的版本锁在 `app/Package.resolved`。核心逻辑放 `internal/`、CLI 做薄前端，为未来 TUI（charmbracelet/bubbletea）留门。
 
 ---
 
@@ -326,7 +357,7 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 
 1. 把 brew + npm 写成两条 recipe（npm step 直接复用现有 `~/.local/bin/npm-globals-update.sh`，cadence/SKIP 语义保持）。
 2. `make install`：编译二进制到 `~/.local/bin/horae`，装 `com.user.horae` LaunchAgent。
-3. `horae run --dry-run` 验证两源被正确识别，再 `horae status` 确认接管。
+3. `horae run --dry-run` 验证两个来源被正确识别，再 `horae status` 确认接管。
 4. 卸载旧两个 agent：
    - `brew autoupdate delete`（停 homebrew-autoupdate）
    - `launchctl bootout gui/$(id -u)/com.user.npm-globals-autoupdate` + 删旧 plist
@@ -338,12 +369,12 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 
 | 决策 | 选择 | 理由 |
 |---|---|---|
-| CLI 库 | stdlib `flag` | 仅 2 子命令，cobra 过度工程 |
+| CLI 库 | stdlib `flag` | 只有 run、status、config 三个子命令，cobra 过度工程 |
 | 状态存储 | `state.toml` 单文件 | 记录极少、人类可读、零依赖（sqlite CGo 破坏单二进制） |
 | 日志库 | stdlib `log/slog` | 自带结构化，零依赖 |
 | 通知 | 菜单栏 app 发，策略在 app 设置里 | 只有 app 发通知，策略只放一处（见 §11） |
-| launchd 间隔 | 3600s (1h) | 略密于最短 cadence，保证补跑 |
-| 默认 cadence | brew 6h / npm 8h | 对齐现状 |
+| launchd 间隔 | 300s（5 分钟） | 到期的来源很快就跑，没有到期的来源时检查立即退出（§9） |
+| 默认 cadence | 不设，每个 step 必填 | 各来源节奏不同；预设里 Homebrew 3h、多数工具每天、慢的每周（`docs/presets.md`） |
 | 默认 timeout | 10m | 覆盖 brew upgrade 大包场景 |
 | 默认通知 | 仅未成功时 | 更新成功不打扰 |
 

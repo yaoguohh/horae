@@ -1,4 +1,4 @@
-// Package control 持有 app 写、引擎读的控制输入(全局暂停 / 每源覆盖)。
+// Package control 持有 app 写、引擎读的控制输入(全局暂停 / 每个来源的覆盖)。
 // 统一 JSON 编码(Swift Codable 友好)，stdlib encoding/json，无额外依赖。
 package control
 
