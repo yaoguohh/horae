@@ -29,7 +29,7 @@
 - **Failure backoff** — a source that keeps failing retries on its cadence, not every tick (no notification spam).
 - **Safe subprocess execution** — per-step timeout, process-group kill (no hung interactive updaters), bounded output capture.
 - **Unified observability** — per-source state via `status`, plus daily structured logs with stderr tails on failure.
-- **Native notifications** — macOS notifications via `osascript`, with `always` / `on_change` / `on_failure` / `never` policies.
+- **Native notifications** — the menu bar app posts macOS notifications; in Settings, choose after every update, only when an update fails (default), or never. Failures play a sound; successes stay quiet.
 - **Menu bar app (optional)** — SwiftUI frontend: live progress, per-source status, in-app log viewer, source management, and self-update via [Sparkle](https://sparkle-project.org).
 - **Single static binary** — Go, stdlib + one TOML library, ~zero runtime deps. Install once, runs for years.
 
@@ -56,6 +56,8 @@ make install   # build binary → ~/.local/bin, generate & load the LaunchAgent
 
 `horae` ships an optional SwiftUI menu bar app — a thin, read-mostly frontend over the same engine and file contract. It shows live progress while updates run, a per-source status popover, an in-app log viewer, source management (add/remove from presets or edit the recipe directly), and owns the native notifications. Press `Esc` (or click outside) to dismiss the popover. The engine and LaunchAgent stay in charge; the app never becomes a hard dependency.
 
+Clicking a notification opens the popover; its "查看日志" (View log) button opens the in-app log at the round the notification reports. SwiftUI's `MenuBarExtra` has no API to open the popover from code, so the app uses [MenuBarExtraAccess](https://github.com/orchetect/MenuBarExtraAccess) (MIT). It and Sparkle are the app's only third-party dependencies.
+
 <p align="center">
   <img src="assets/screenshot.png" width="300" alt="Horae menu bar app — live progress and per-source status">
 </p>
@@ -78,7 +80,6 @@ A minimal `recipes.toml`:
 ```toml
 [defaults]
 timeout = "15m"
-notify  = "on_change"   # always | never | on_change | on_failure
 
 [[step]]
 id      = "homebrew-formula"
@@ -122,7 +123,6 @@ The recipe lives at `~/.config/horae/recipes.toml` (`$XDG_CONFIG_HOME` respected
 | Field | Description |
 |---|---|
 | `[defaults].timeout` | Default per-step timeout (default `10m`) |
-| `[defaults].notify` | `always` / `never` / `on_change` / `on_failure` |
 | `[[step]].id` | Unique key; indexes state and logs |
 | `[[step]].label` | Display name (defaults to `id`) |
 | `[[step]].cadence` | Desired frequency: `s` / `m` / `h` / `d` / `w` (e.g. `3h`, `1d`, `7d`) |

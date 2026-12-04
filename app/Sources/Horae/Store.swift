@@ -48,6 +48,10 @@ final class Store: ObservableObject {
     @Published private(set) var located: [String: String?]?
     // 菜单栏标志的动画帧，只由菜单栏标签观察。
     let markClock = MarkClock()
+    /// 弹窗开着没有。和 MenuBarExtraAccess 双向绑定：用户开关弹窗时跟着变，置为 true 会打开弹窗。
+    @Published var popoverShown = false
+    /// 点通知要换到的页面：弹窗出现时（已开着就立刻）换过去，然后清掉。
+    @Published private(set) var landing: Page?
 
     private var watcher: DirectoryWatcher?
     private var timer: Timer?
@@ -66,6 +70,8 @@ final class Store: ObservableObject {
     private var runAllPending: Bool { runs.values.contains { $0.ids == nil } }
 
     init() {
+        notifier.onTap = { [weak self] tap in self?.open(tap) }
+        notifier.popoverShown = { [weak self] in self?.popoverShown ?? false }
         notifier.setup()
         // 确保目录存在，watcher 才能 attach；同时为契约文件就位。
         try? FileManager.default.createDirectory(at: Engine.stateDir, withIntermediateDirectories: true)
@@ -114,6 +120,22 @@ final class Store: ObservableObject {
         reloadSteps()
         reloadLog()
         locatePresets()
+    }
+
+    /// 点了通知：打开弹窗；点的是“查看日志”时先换到日志页，展开那一轮里那个来源的记录。
+    private func open(_ tap: NoticeTap) {
+        if case let .log(source, finishedAt) = tap {
+            let board = board()
+            let entry = source.flatMap { id in finishedAt.flatMap { board.entry(of: id, near: $0) } }
+            landing = .log(focus: entry?.id)
+        }
+        popoverShown = true
+    }
+
+    /// 取走要换到的页面。
+    func takeLanding() -> Page? {
+        defer { landing = nil }
+        return landing
     }
 
     // board 是弹窗此刻需要的全部事实(状态规则见 Board)。
@@ -176,10 +198,12 @@ final class Store: ObservableObject {
         }
     }
 
+    // 每一轮只判断一次：发不发、发什么由 RunNotice 按设置里的通知策略决定。
     private func handleLastRun(_ lr: LastRun) {
-        guard lr.shouldNotify, lr.finishedAt != lastNotifiedFinishedAt else { return }
+        guard lr.finishedAt != lastNotifiedFinishedAt else { return }
         lastNotifiedFinishedAt = lr.finishedAt
-        notifier.post(lr)
+        let recovered = board().recovered(in: RunRound(lr))
+        if let notice = RunNotice(lr, policy: .current, recovered: recovered) { notifier.post(notice) }
     }
 
     // MARK: 用户动作

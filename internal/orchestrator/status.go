@@ -8,29 +8,6 @@ import (
 	"time"
 )
 
-// ShouldNotify 按策略判定是否发通知。结果写入 last-run.json，由菜单栏 app 据此发原生通知。
-func ShouldNotify(policy string, results []StepResult) bool {
-	var ranAny, failedAny bool
-	for _, r := range results {
-		switch r.Status {
-		case state.StatusSuccess:
-			ranAny = true
-		case state.StatusFailure, state.StatusTimeout:
-			ranAny, failedAny = true, true
-		}
-	}
-	switch policy {
-	case "never":
-		return false
-	case "always":
-		return true
-	case "on_failure":
-		return failedAny
-	default: // on_change（默认）
-		return ranAny
-	}
-}
-
 // RenderStatus 渲染 status 子命令的状态表。
 func RenderStatus(rec recipe.Recipe, st state.State, now time.Time) string {
 	var b strings.Builder

@@ -10,7 +10,6 @@
 
 [defaults]
 timeout = "15m"
-notify  = "on_change"  # always | never | on_change | on_failure
 
 # Homebrew formulae (CLI tools): refresh metadata, upgrade formulae, clean up.
 # HOMEBREW_FORCE_BREWED_CURL=1 uses brew's own curl (OpenSSL/nghttp2) to dodge the

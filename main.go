@@ -103,7 +103,7 @@ func cmdRun(args []string) int {
 		fmt.Fprintln(os.Stderr, "写 state 失败:", err)
 		return 1
 	}
-	finishRun(logger, results, rec.Defaults.Notify)
+	finishRun(logger, results)
 	return exitCode(results)
 }
 
@@ -177,15 +177,12 @@ func runDeps(logger *slog.Logger, dryRun bool) orchestrator.Deps {
 	return deps
 }
 
-// finishRun 收尾：清实时进度 + 写最近结果（含通知决策，供菜单栏 app 发原生通知）。
-func finishRun(logger *slog.Logger, results []orchestrator.StepResult, policy string) {
+// finishRun 收尾：清实时进度 + 写最近结果（菜单栏 app 据此按自己的设置发原生通知）。
+func finishRun(logger *slog.Logger, results []orchestrator.StepResult) {
 	if err := report.ClearCurrent(paths.Current()); err != nil {
 		logger.Warn("清 current.json 失败", "err", err)
 	}
-	if policy == "" {
-		policy = "on_change"
-	}
-	if err := report.WriteLastRun(paths.LastRun(), report.Build(results, policy, time.Now())); err != nil {
+	if err := report.WriteLastRun(paths.LastRun(), report.Build(results, time.Now())); err != nil {
 		logger.Warn("写 last-run.json 失败", "err", err)
 	}
 	// 日志轮转：只留近 14 天，旧的自动删。

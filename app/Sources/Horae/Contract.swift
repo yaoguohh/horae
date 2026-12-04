@@ -34,8 +34,6 @@ struct Current: Codable {
 
 struct LastRun: Codable {
     var finishedAt: Date
-    var notifyPolicy: String
-    var shouldNotify: Bool
     var summary: RunSummary
     var steps: [StepReport]
 }

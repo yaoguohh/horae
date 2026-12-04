@@ -1,25 +1,12 @@
 import AppKit
 import SwiftUI
 
-enum NotifyPolicy: String, CaseIterable, Identifiable {
-    case always, on_change, on_failure, never
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .always: return "总是"
-        case .on_change: return "有变更时"
-        case .on_failure: return "仅失败时"
-        case .never: return "从不"
-        }
-    }
-}
-
 /// 设置：第一行进管理来源；然后是通知、登录时打开、软件更新；底部是版本号和“退出 Horae”。
 struct SettingsPage: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject private var updater: Updater
     let navigate: (Page) -> Void
-    @AppStorage("notifyPolicy") private var notifyPolicy = NotifyPolicy.on_change.rawValue
+    @AppStorage(NotifyPolicy.key) private var notifyPolicy = NotifyPolicy.standard
     @State private var loginOn = LoginItem.isEnabled
 
     var body: some View {
@@ -38,11 +25,12 @@ struct SettingsPage: View {
                     .padding(.trailing, Theme.Space.rowInset)
                 SettingRow(icon: .bell, title: "通知", detail: "何时发送系统通知") {
                     FlyoutButton(owner: "notify", items: notifyItems) {
-                        PillLabel(text: (NotifyPolicy(rawValue: notifyPolicy) ?? .on_change).label)
+                        PillLabel(text: notifyPolicy.label)
                     }
                     .buttonStyle(.plain)
                 }
-                SettingRow(icon: .power, title: "登录时打开", detail: "在菜单栏常驻") {
+                // 通知只由 app 发，app 不在运行就收不到失败提醒：说明写后果，由用户自己决定打开，不替用户打开。
+                SettingRow(icon: .power, title: "登录时打开", detail: "常驻菜单栏，失败时发通知") {
                     Toggle("登录时打开", isOn: Binding(get: { loginOn }, set: { on in
                         LoginItem.setEnabled(on)
                         // 注册可能失败（例如没有签名身份），开关以系统里的实际状态为准。
@@ -72,7 +60,7 @@ struct SettingsPage: View {
 
     private func notifyItems() -> [FlyoutItem] {
         NotifyPolicy.allCases.map { policy in
-            FlyoutItem(title: policy.label, checked: policy.rawValue == notifyPolicy) { notifyPolicy = policy.rawValue }
+            FlyoutItem(title: policy.label, checked: policy == notifyPolicy) { notifyPolicy = policy }
         }
     }
 }

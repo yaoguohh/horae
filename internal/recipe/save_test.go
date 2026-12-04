@@ -13,7 +13,7 @@ func TestSaveRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "recipes.toml")
 	on := true
 	rec := Recipe{
-		Defaults: Defaults{Timeout: dur("15m"), Notify: "on_change"},
+		Defaults: Defaults{Timeout: dur("15m")},
 		Steps: []Step{
 			{ID: "brew", Label: "Homebrew", Cadence: dur("3h"), Shell: "brew upgrade", Timeout: dur("30m")},
 			{ID: "uv", Label: "uv tools", Cadence: dur("1d"), Command: []string{"uv", "tool", "upgrade", "--all"}, Enabled: &on},

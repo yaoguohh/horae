@@ -11,7 +11,6 @@ import (
 const sample = `
 [defaults]
 timeout = "10m"
-notify  = "on_change"
 
 [[step]]
 id      = "brew"
@@ -39,9 +38,6 @@ func TestLoad(t *testing.T) {
 	if rec.Defaults.Timeout.Std() != 10*time.Minute {
 		t.Errorf("defaults.timeout = %v", rec.Defaults.Timeout.Std())
 	}
-	if rec.Defaults.Notify != "on_change" {
-		t.Errorf("notify = %q", rec.Defaults.Notify)
-	}
 	if len(rec.Steps) != 2 {
 		t.Fatalf("steps = %d, want 2", len(rec.Steps))
 	}
@@ -57,6 +53,22 @@ func TestLoad(t *testing.T) {
 	}
 	if rec.Steps[1].DisplayName() != "npm" {
 		t.Errorf("npm DisplayName = %q, want npm", rec.Steps[1].DisplayName())
+	}
+}
+
+// 通知策略已归菜单栏 app，引擎不再认 [defaults].notify；写过它的旧配置要照常读，不报错。
+func TestLoadIgnoresRetiredNotify(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recipes.toml")
+	src := "[defaults]\ntimeout = \"10m\"\nnotify  = \"on_failure\"\n\n[[step]]\nid = \"brew\"\ncadence = \"6h\"\nshell = \"brew upgrade\"\n"
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := Load(path)
+	if err != nil {
+		t.Fatalf("old recipe with notify should load, got %v", err)
+	}
+	if rec.Defaults.Timeout.Std() != 10*time.Minute || len(rec.Steps) != 1 || rec.Steps[0].ID != "brew" {
+		t.Errorf("old recipe parsed wrong: %+v", rec)
 	}
 }
 

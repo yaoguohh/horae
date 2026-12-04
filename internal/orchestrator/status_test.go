@@ -8,31 +8,6 @@ import (
 	"time"
 )
 
-func TestShouldNotify(t *testing.T) {
-	ran := []StepResult{{Status: state.StatusSuccess}}
-	failed := []StepResult{{Status: state.StatusFailure}}
-	allSkipped := []StepResult{{Status: state.StatusSkipped}}
-
-	if ShouldNotify("never", ran) {
-		t.Error("never should never notify")
-	}
-	if !ShouldNotify("always", allSkipped) {
-		t.Error("always should notify even when all skipped")
-	}
-	if ShouldNotify("on_change", allSkipped) {
-		t.Error("on_change should stay silent when all skipped")
-	}
-	if !ShouldNotify("on_change", ran) {
-		t.Error("on_change should notify when a step ran")
-	}
-	if ShouldNotify("on_failure", ran) {
-		t.Error("on_failure should not notify on pure success")
-	}
-	if !ShouldNotify("on_failure", failed) {
-		t.Error("on_failure should notify on failure")
-	}
-}
-
 func TestRenderStatus(t *testing.T) {
 	now := time.Date(2026, 5, 29, 12, 0, 0, 0, time.UTC)
 	rec := recipe.Recipe{Steps: []recipe.Step{

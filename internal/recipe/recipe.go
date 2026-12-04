@@ -15,9 +15,10 @@ type Recipe struct {
 	Steps    []Step   `toml:"step"`
 }
 
+// 旧配置的 [defaults] 里可能还写着 notify（通知策略已归菜单栏 app 的设置）：
+// toml.Unmarshal 忽略未知字段，这类配置照常读。
 type Defaults struct {
 	Timeout Duration `toml:"timeout"`
-	Notify  string   `toml:"notify"`
 }
 
 type Step struct {

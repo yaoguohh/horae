@@ -33,23 +33,18 @@ type Summary struct {
 	Skipped int `json:"skipped"`
 }
 
-// LastRun 是最近一次 run 的结果 + 通知决策(last-run.json)。
-// ShouldNotify 由引擎按 notify 策略算好，app 只需照此发原生通知，不重复实现策略。
+// LastRun 是最近一次 run 的结果(last-run.json)。发不发通知由菜单栏 app 按自己的设置判断。
 type LastRun struct {
-	FinishedAt   time.Time    `json:"finished_at"`
-	NotifyPolicy string       `json:"notify_policy"`
-	ShouldNotify bool         `json:"should_notify"`
-	Summary      Summary      `json:"summary"`
-	Steps        []StepReport `json:"steps"`
+	FinishedAt time.Time    `json:"finished_at"`
+	Summary    Summary      `json:"summary"`
+	Steps      []StepReport `json:"steps"`
 }
 
 // Build 从一轮 run 的结果构建 LastRun。跳过的 step 只计入 Summary.Skipped，不入 Steps。
-func Build(results []orchestrator.StepResult, policy string, now time.Time) LastRun {
+func Build(results []orchestrator.StepResult, now time.Time) LastRun {
 	lr := LastRun{
-		FinishedAt:   now,
-		NotifyPolicy: policy,
-		ShouldNotify: orchestrator.ShouldNotify(policy, results),
-		Steps:        []StepReport{},
+		FinishedAt: now,
+		Steps:      []StepReport{},
 	}
 	for _, r := range results {
 		switch r.Status {

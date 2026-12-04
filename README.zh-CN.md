@@ -29,7 +29,7 @@
 - **失败退避** —— 持续失败的源按 cadence 重试，而非每次都跑（不刷屏通知）。
 - **安全的子进程执行** —— 每步超时、整进程组 kill（交互式更新器不会卡死）、有界输出捕获。
 - **统一可观测性** —— `status` 看每源状态，按天的结构化日志，失败带 stderr 尾部。
-- **原生通知** —— 经 `osascript` 发 macOS 通知，策略 `always` / `on_change` / `on_failure` / `never`。
+- **原生通知** —— 由菜单栏 app 发 macOS 通知，在设置里选“每次更新后”“仅未成功时”（默认）或“从不”；未成功的出声，成功的不出声。
 - **菜单栏 app（可选）** —— SwiftUI 前端：实时进度、每源状态、内置日志查看、源管理，经 [Sparkle](https://sparkle-project.org) 自更新。
 - **单静态二进制** —— Go，标准库 + 一个 TOML 库，近乎零运行时依赖。装一次跑数年。
 
@@ -56,6 +56,8 @@ make install   # 编译二进制 → ~/.local/bin，生成并加载 LaunchAgent
 
 `horae` 附带一个可选的 SwiftUI 菜单栏 app —— 基于同一套引擎与文件契约的轻量前端（以读为主）。它在更新时显示实时进度、每源状态弹窗、内置日志查看器、源管理（从预设增删，或直接编辑 recipe），并接管原生通知。按 `Esc`（或点击弹窗外）即可关闭弹窗。引擎与 LaunchAgent 始终是主导，app 不会变成硬依赖。
 
+点通知会打开弹窗；点通知上的“查看日志”会打开日志页，定位到这条通知说的那一轮。SwiftUI 的 `MenuBarExtra` 没有由代码打开弹窗的接口，这一步借助 [MenuBarExtraAccess](https://github.com/orchetect/MenuBarExtraAccess)（MIT）。app 的第三方依赖就是它和 Sparkle。
+
 <p align="center">
   <img src="assets/screenshot.png" width="300" alt="Horae 菜单栏 app">
 </p>
@@ -78,7 +80,6 @@ app 读写同一份 `~/.config/horae/recipes.toml`，所以也要装好引擎（
 ```toml
 [defaults]
 timeout = "15m"
-notify  = "on_change"   # always | never | on_change | on_failure
 
 [[step]]
 id      = "homebrew-formula"
@@ -122,7 +123,6 @@ recipe 位于 `~/.config/horae/recipes.toml`（支持 `$XDG_CONFIG_HOME`）。
 | 字段 | 说明 |
 |---|---|
 | `[defaults].timeout` | step 默认超时（默认 `10m`） |
-| `[defaults].notify` | `always` / `never` / `on_change` / `on_failure` |
 | `[[step]].id` | 唯一标识，state 与日志按它索引 |
 | `[[step]].label` | 显示名（缺省回落到 id） |
 | `[[step]].cadence` | 期望频率：`s` / `m` / `h` / `d` / `w`（如 `3h`、`1d`、`7d`） |

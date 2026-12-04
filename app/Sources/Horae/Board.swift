@@ -80,8 +80,19 @@ enum Earliest: Equatable {
 /// 一轮真正执行过来源的运行。
 struct RunRound {
     var finishedAt: Date
-    var ok: Int
+    /// 这一轮成功的来源。
+    var succeeded: [String]
     var unsuccessful: Int
+
+    var ok: Int { succeeded.count }
+}
+
+extension RunRound {
+    init(_ lastRun: LastRun) {
+        finishedAt = lastRun.finishedAt
+        succeeded = lastRun.steps.filter { $0.status == "success" }.map(\.id)
+        unsuccessful = lastRun.summary.failed + lastRun.summary.timeout
+    }
 }
 
 /// 一个来源最近那次未成功运行的时刻与输出。
@@ -93,6 +104,8 @@ struct FailedRun {
 struct Verdict {
     var title: String
     var subtitle: String
+    /// 悬停提示里补的事实：原因换成了说法时，原始的退出码。
+    var hint: String?
 }
 
 /// 弹窗在某一时刻需要的全部事实。状态判定、优先级和措辞规则都在这里（规格第 5 节），视图只读它。
@@ -256,9 +269,40 @@ struct Board {
 
     // MARK: 未成功
 
-    /// 失败写退出码，超时写运行了多久后被终止。
+    /// 失败写退出码的说法，超时写运行了多久后被终止。
     func reason(for s: Source) -> String {
-        s.status == "timeout" ? "\(Format.span(s.lastDuration ?? ""))后被终止" : "退出码 \(s.lastExitCode)"
+        s.status == "timeout" ? "\(Format.span(s.lastDuration ?? ""))后被终止" : Self.exitText(s.lastExitCode)
+    }
+
+    /// 原因里没写出退出码时，悬停提示补上它。
+    func reasonHelp(for s: Source) -> String? {
+        s.status == "timeout" ? nil : Self.exitHelp(s.lastExitCode)
+    }
+
+    /// shell 约定的两个退出码（POSIX 2.8.2）：127 是找不到命令，126 是找到了但不能执行。
+    private static let shellExits = [127: "找不到命令", 126: "命令无法执行"]
+
+    /// 退出码的说法：127、126 说出原因，其余写“退出码 1”。
+    static func exitText(_ code: Int) -> String { shellExits[code] ?? "退出码 \(code)" }
+
+    /// 说法里没有数字时，悬停提示写“退出码 127”。
+    static func exitHelp(_ code: Int) -> String? { shellExits[code] == nil ? nil : "退出码 \(code)" }
+
+    /// 从最新一条往回数，这个来源连着几次没成功（只数得到保留期内的日志）。
+    func failureStreak(of id: String) -> Int {
+        var count = 0
+        for entry in log where entry.source == id {
+            guard entry.isUnsuccessful else { break }
+            count += 1
+        }
+        return count
+    }
+
+    /// 未成功的那一次：连续两次以上写“连续 N 次”，具体时刻留在日志里；否则写那次运行的时刻。
+    func failureWhen(of s: Source) -> String? {
+        let streak = failureStreak(of: s.id)
+        if streak >= 2 { return "连续 \(streak) 次" }
+        return failedRun(of: s).at.map { Format.prose($0, now: now) }
     }
 
     /// 最近那次未成功运行：last-run.json 里有这一步就取它，否则取运行日志里最新的一条未成功记录。
@@ -272,10 +316,10 @@ struct Board {
         return FailedRun(at: nil, output: "")
     }
 
-    /// 未成功的行下面那一行：原因、时刻、自动重试的最早时刻。失败按周期退避，所以重试时刻必须写出来。
+    /// 未成功的行下面那一行：原因、时刻或连续次数、自动重试的最早时刻。失败按周期退避，所以重试时刻必须写出来。
     func failureLine(of s: Source) -> String {
         var parts = [reason(for: s)]
-        if let at = failedRun(of: s).at { parts.append(Format.prose(at, now: now)) }
+        if let when = failureWhen(of: s) { parts.append(when) }
         switch earliest(of: s) {
         case .due: parts.append("下次检查时自动重试")
         case .pausedIndefinitely: parts.append("恢复自动更新后重试")
@@ -290,18 +334,34 @@ struct Board {
     /// 最近一轮真正执行过来源的运行。last-run.json 在每 5 分钟一次的检查时也会写，检查时没有到期来源就是 0 项，
     /// 这时从运行日志取最近一轮。
     var lastRound: RunRound? {
-        if let lr = lastRun, lr.summary.ran > 0 {
-            return RunRound(finishedAt: lr.finishedAt, ok: lr.summary.ok, unsuccessful: lr.summary.failed + lr.summary.timeout)
-        }
+        if let lr = lastRun, lr.summary.ran > 0 { return RunRound(lr) }
         guard let newest = log.first else { return nil }
         let round = log.prefix { newest.time.timeIntervalSince($0.time) < Self.roundWindow }
-        let bad = round.filter(\.isUnsuccessful).count
-        return RunRound(finishedAt: newest.time, ok: round.count - bad, unsuccessful: bad)
+        return RunRound(
+            finishedAt: newest.time,
+            succeeded: round.filter { !$0.isUnsuccessful }.map(\.source),
+            unsuccessful: round.filter(\.isUnsuccessful).count
+        )
+    }
+
+    /// 这一轮里由未成功转为成功的来源：这一轮成功了，而它在这一轮之前的最后一条记录是失败或超时。
+    /// 同一轮的记录在这一轮结束时一次写出，离结束不到 roundWindow；更早的才算“之前”。
+    /// 之前的记录已过保留期时按普通成功算，不会误报。
+    func recovered(in round: RunRound) -> [String] {
+        round.succeeded.filter { id in
+            log.first { $0.source == id && round.finishedAt.timeIntervalSince($0.time) >= Self.roundWindow }?.isUnsuccessful == true
+        }
+    }
+
+    /// “Rust 工具链已恢复”“2 项已恢复”：头部补充与通知标题共用。
+    static func recoveredPhrase(_ labels: [String]) -> String {
+        labels.count == 1 ? Format.adjoin(labels[0], "已恢复") : "\(labels.count) 项已恢复"
     }
 
     // MARK: 总述
 
     /// 头部一句总述。引擎没读出来源时说是哪一种；否则正在更新 > 有未成功 > 已暂停 > 还没有运行过 > 全部正常。
+    /// 全部正常时，最近一轮有来源由失败或超时转为成功，补充先说它已恢复。
     /// 头部的动作（全部更新、重试、暂停、恢复）没做成时，补充换成“<动作>出错：<原因>”，运行中也一样。
     func verdict(at time: Date) -> Verdict {
         switch content {
@@ -313,7 +373,10 @@ struct Board {
         case .table: break
         }
         var verdict = tableVerdict(at: time)
-        if let problem = problem(.header) { verdict.subtitle = problem }
+        if let problem = problem(.header) {
+            verdict.subtitle = problem
+            verdict.hint = nil
+        }
         return verdict
     }
 
@@ -328,8 +391,9 @@ struct Board {
             return Verdict(title: Format.adjoin("正在更新", name), subtitle: parts.joined(separator: "，"))
         }
         if bad.count == 1, let s = bad.first {
-            let at = failedRun(of: s).at.map { "，" + Format.prose($0, now: now) } ?? ""
-            return Verdict(title: Format.adjoin(s.label, "更新\(s.outcomeWord)"), subtitle: reason(for: s) + at)
+            let when = failureWhen(of: s).map { "，" + $0 } ?? ""
+            return Verdict(title: Format.adjoin(s.label, "更新\(s.outcomeWord)"), subtitle: reason(for: s) + when,
+                           hint: reasonHelp(for: s))
         }
         if bad.count > 1 {
             return Verdict(title: "\(bad.count) 项需要处理", subtitle: bad.map { Format.adjoin($0.label, $0.outcomeWord) }.joined(separator: "、"))
@@ -345,8 +409,13 @@ struct Board {
             // 跑过，但最近一轮已经随日志过了保留期。
             return Verdict(title: "全部正常", subtitle: "近 \(Engine.logRetentionDays) 天没有运行记录")
         }
+        let when = "最近一次运行 \(Format.column(round.finishedAt, now: now))"
+        let back = recovered(in: round)
+        if !back.isEmpty {
+            return Verdict(title: "全部正常", subtitle: "\(Self.recoveredPhrase(back.map(label(for:))))，\(when)")
+        }
         let summary = "\(round.ok) 项成功" + (round.unsuccessful > 0 ? "、\(round.unsuccessful) 项未成功" : "")
-        return Verdict(title: "全部正常", subtitle: "最近一次运行 \(Format.column(round.finishedAt, now: now))，\(summary)")
+        return Verdict(title: "全部正常", subtitle: "\(when)，\(summary)")
     }
 
     /// 一次都没跑过时的补充：启用的来源都已到期，等下一次检查。
@@ -367,6 +436,11 @@ struct Board {
 
     /// 这个来源最近一条记录。
     func latestEntry(of id: String) -> LogEntry? { log.first { $0.source == id } }
+
+    /// 这个来源在结束于 time 的那一轮里的记录：同一轮的日志在结束时一次写出，离结束不到 roundWindow。
+    func entry(of id: String, near time: Date) -> LogEntry? {
+        log.first { $0.source == id && abs($0.time.timeIntervalSince(time)) < Self.roundWindow }
+    }
 }
 
 extension Source {
@@ -383,8 +457,11 @@ extension LogEntry {
     var isUnsuccessful: Bool { status == "failure" || status == "timeout" }
     var outcomeWord: String { status == "timeout" ? "超时" : "失败" }
 
-    /// 展开的输出上方那一句：失败写退出码，超时写运行了多久后被终止。
+    /// 展开的输出上方那一句：失败写退出码的说法，超时写运行了多久后被终止。
     var reasonText: String {
-        status == "timeout" ? "\(Format.span(duration))后被终止" : "退出码 \(exitCode)"
+        status == "timeout" ? "\(Format.span(duration))后被终止" : Board.exitText(exitCode)
     }
+
+    /// 说法里没写出退出码时，悬停提示补上它。
+    var reasonHelp: String? { status == "timeout" ? nil : Board.exitHelp(exitCode) }
 }

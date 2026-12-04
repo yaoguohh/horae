@@ -42,7 +42,7 @@
 - 多机 / 远程机器更新
 - Web dashboard
 - 插件系统 / 动态加载
-- 真原生 macOS 通知（需 CGo + 签名 .app，破坏单二进制与免维护，不值）
+- 真原生 macOS 通知（需 CGo + 签名 .app，破坏单二进制与免维护，不值；后来由独立的菜单栏 app 发，见 §11）
 - TUI 交互层（架构留门，本期不做）
 - 跨平台（仅 macOS）
 
@@ -86,7 +86,7 @@
 
 ```
 launchd LaunchAgent (StartInterval 3600s + RunAtLoad)
-        │  · 必须是 LaunchAgent(用户 GUI 会话)，通知才弹得出
+        │  · LaunchAgent(用户会话)：以当前用户身份运行
         │  · 频率(1h)略密于最短 cadence(6h)，保证睡醒后及时补跑、又不真高频更新
         ▼
    horae run                      ← 跑一次即退出，不常驻
@@ -102,7 +102,7 @@ launchd LaunchAgent (StartInterval 3600s + RunAtLoad)
         │              成功 → 更新 last_success_at；失败/超时 → 只更新 last_attempt/last_status
         ├─ 写回 state.toml
         ├─ 追加结构化运行日志 (~/Library/Logs/horae/run-YYYYMMDD.log)
-        └─ 按 notify 策略发 summary 通知(osascript)
+        └─ 写 last-run.json(本轮结果；菜单栏 app 据此按自己的设置发通知)
 ```
 
 核心解耦：**"多久戳一次"是 launchd 的事，"该不该跑"是工具按各 step cadence 自决的事**。两者正交。
@@ -116,7 +116,6 @@ launchd LaunchAgent (StartInterval 3600s + RunAtLoad)
 ```toml
 [defaults]
 timeout = "10m"          # 每个 step 默认超时
-notify  = "on_change"    # always | never | on_change | on_failure
 
 [[step]]
 id      = "brew"
@@ -145,7 +144,6 @@ enabled = false                   # 以后想加只改这一行
 | 字段 | 位置 | 类型 | 必填 | 含义 |
 |---|---|---|---|---|
 | `timeout` | `[defaults]` | duration 字符串 | 否(默认 `10m`) | step 未显式设 timeout 时的默认值 |
-| `notify` | `[defaults]` | enum | 否(默认 `on_change`) | 通知策略，见 §11 |
 | `id` | `[[step]]` | string | 是 | 唯一标识，state 与日志按它索引 |
 | `label` | `[[step]]` | string | 否(默认=id) | 人类可读名，用于 summary/status/通知 |
 | `cadence` | `[[step]]` | duration 字符串 | 是 | 期望频率，`6h`/`1d`/`7d` |
@@ -274,18 +272,24 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 
 ---
 
-## 11. 通知策略
+## 11. 通知
 
-`notify` 四档：
+通知只由菜单栏 app 发（`UNUserNotificationCenter`）。引擎每轮只把结果写进 `last-run.json`（各项计数与每步结果），不发通知，也不带通知决策；策略只放在 app 的设置里，同一件事只有一处说了算。
 
-| 值 | 行为 |
+设置里的“通知”三档：
+
+| 档位 | 行为 |
 |---|---|
-| `always` | 每次 run 结束都通知（含"无更新"） |
-| `never` | 从不通知，只写日志 |
-| `on_change` | 仅当本次确有 step 被执行（到期触发），或有失败/超时时通知；全部未到期被跳过则静默（**默认**，降噪） |
-| `on_failure` | 仅当有失败/超时时通知 |
+| 每次更新后 | 这一轮有来源运行过就发 |
+| 仅未成功时（**默认**） | 这一轮有来源失败或超时，或有来源由失败转为成功（已恢复）时才发：失败的通知发出去了，修好了也告诉同一个人 |
+| 从不 | 不发 |
 
-实现：spawn `osascript -e 'display notification …'`（与现状同级，零依赖、零打包）。通知正文为本次 summary 摘要（跑了哪些 step、各自成功/失败/超时）。未来若要点击动作/图标，再走 terminal-notifier 或 .app 路径——本期不做。
+- 每 5 分钟一次的检查没有到期来源时也会写 `last-run.json`（`ran == 0`），这种轮次哪一档都不发。
+- 标题与弹窗头部同一套说法（“更新完成”“npm 全局包更新超时”“2 项需要处理”“Rust 工具链已恢复”），正文每项一行“来源 状态 · 耗时”。来源在这一轮之前的最后一条日志未成功、这一轮成功，就算已恢复。
+- 有未成功时出声；更新成功和恢复不出声。弹窗开着时通知只进通知中心，不弹横幅、不出声。
+- 旧配置 `[defaults]` 里的 `notify` 不再生效：引擎读配置时忽略它，不报错。
+- 点通知打开弹窗；点“查看日志”打开日志页，展开这一轮里第一个未成功来源的记录（都成功时是第一项）。
+- app 不在运行时收不到通知。设置里“登录时打开”的说明写“常驻菜单栏，失败时发通知”，由用户自己打开，app 不替用户打开。
 
 ---
 
@@ -303,7 +307,6 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
     recipe/duration.go         humantime s/m/h/d/w 解析
     runner/runner.go           os/exec + context + WaitDelay + 进程组 + 超时
     state/state.go             state.toml 读写 + cadence 判定
-    notify/notify.go           spawn osascript
     lock/lock.go               flock 单实例
   recipes.toml.example
   deploy/com.user.horae.plist 单 LaunchAgent 模板
@@ -335,11 +338,11 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 | CLI 库 | stdlib `flag` | 仅 2 子命令，cobra 过度工程 |
 | 状态存储 | `state.toml` 单文件 | 记录极少、人类可读、零依赖（sqlite CGo 破坏单二进制） |
 | 日志库 | stdlib `log/slog` | 自带结构化，零依赖 |
-| 通知 | spawn osascript | 与现状同级，零打包/签名 |
+| 通知 | 菜单栏 app 发，策略在 app 设置里 | 只有 app 发通知，策略只放一处（见 §11） |
 | launchd 间隔 | 3600s (1h) | 略密于最短 cadence，保证补跑 |
 | 默认 cadence | brew 6h / npm 8h | 对齐现状 |
 | 默认 timeout | 10m | 覆盖 brew upgrade 大包场景 |
-| 默认 notify | on_change | 降噪 |
+| 默认通知 | 仅未成功时 | 更新成功不打扰 |
 
 ---
 
@@ -348,7 +351,7 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 1. **骨架**：go.mod、main + flag 分发、recipe/state 类型与解析（含 duration 解析）、单测。
 2. **runner**：os/exec 超时 + 进程组 + PATH 注入 + 捕获，单测（用 `sleep`/`true`/`false` 等可控命令）。
 3. **编排 + 状态**：run 串起 cadence 判定 → 执行 → 写 state → summary；`--dry-run`/`--only`/`--skip`/`--force`。
-4. **status + 通知 + 锁 + 日志**：status 渲染、osascript 通知、flock、slog 运行日志。
+4. **status + 锁 + 日志**：status 渲染、flock、slog 运行日志（通知后来改由菜单栏 app 发，见 §11）。
 5. **部署 + 迁移**：plist 模板、Makefile install、收编 brew+npm、卸载旧 agent、验收。
 
 每阶段跑 `go vet` + `go test` + `gofmt`；阶段 5 做端到端验收（`horae run --dry-run` → 真跑 → `status` 核对）。
@@ -362,5 +365,4 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 - Go os/exec 模式与超时（WaitDelay）: https://pkg.go.dev/os/exec · https://github.com/golang/go/issues/22485
 - go-toml/v2: https://pkg.go.dev/github.com/pelletier/go-toml/v2
 - launchd PATH 坑: https://lucaspin.medium.com/where-is-my-path-launchd-fc3fc5449864
-- macOS 通知须从 GUI 会话(LaunchAgent)发: https://github.com/julienXX/terminal-notifier
 - Go 1.26 与 Go 1 兼容承诺: https://go.dev/doc/go1.26 · https://go.dev/doc/go1compat

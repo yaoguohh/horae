@@ -157,6 +157,7 @@ private struct LogDetail: View {
                 .font(Theme.Typeface.caption)
                 .foregroundStyle(Theme.Palette.dim)
                 .monospacedDigit()
+                .help(entry.reasonHelp ?? "")
             Text(output.isEmpty ? "这次没有捕获到输出" : output)
                 .font(output.isEmpty ? Theme.Typeface.caption : Theme.Typeface.mono)
                 .lineSpacing(Theme.Typeface.monoLineSpacing)

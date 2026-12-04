@@ -18,11 +18,12 @@ func logEntry(_ id: String, status: String = "success", minutesAgo: Double = 30)
 
 func makeBoard(
     engine: EngineState = .ready, sources: [Source] = [], current: Current? = nil, queued: Set<String> = [],
-    paused: Bool = false, log: [LogEntry] = [], runAllPending: Bool = false, problems: [ActionTarget: ActionFailure] = [:]
+    paused: Bool = false, lastRun: LastRun? = nil, log: [LogEntry] = [], runAllPending: Bool = false,
+    problems: [ActionTarget: ActionFailure] = [:]
 ) -> Board {
     Board(
         now: fixedNow, engine: engine, sources: sources, current: current, queued: queued, paused: paused,
-        pausedUntil: nil, lastRun: nil, steps: [:], log: log, runAllPending: runAllPending, problems: problems
+        pausedUntil: nil, lastRun: lastRun, steps: [:], log: log, runAllPending: runAllPending, problems: problems
     )
 }
 
@@ -166,5 +167,119 @@ struct HeaderActionTests {
     @Test func queuedRetryRowsShowAsQueued() {
         let b = makeBoard(sources: [source("b", status: "failure")], queued: ["b"])
         #expect(b.kind(of: b.sources[0]) == .queued)
+    }
+}
+
+struct RecoveredTests {
+    private let rust = Source(
+        id: "rustup", label: "Rust 工具链", enabled: true, status: "success", lastSuccessAt: fixedNow.addingTimeInterval(-1800),
+        lastDuration: "1m3s", lastExitCode: 0, nextDueAt: fixedNow.addingTimeInterval(3600), due: false
+    )
+
+    @Test func successAfterAFailureIsRecovered() {
+        let log = [logEntry("rustup", minutesAgo: 30), logEntry("rustup", status: "failure", minutesAgo: 600)]
+        let b = makeBoard(sources: [rust], log: log)
+        #expect(b.lastRound.map(b.recovered(in:)) == ["rustup"])
+        #expect(b.verdict(at: fixedNow).title == "全部正常")
+        #expect(b.verdict(at: fixedNow).subtitle == "Rust 工具链已恢复，最近一次运行 13:30")
+    }
+
+    @Test func successAfterASuccessIsRoutine() {
+        let log = [logEntry("rustup", minutesAgo: 30), logEntry("rustup", minutesAgo: 600),
+                   logEntry("rustup", status: "failure", minutesAgo: 1200)]
+        let b = makeBoard(sources: [rust], log: log)
+        #expect(b.lastRound.map(b.recovered(in:)) == [])
+        #expect(b.verdict(at: fixedNow).subtitle == "最近一次运行 13:30，1 项成功")
+    }
+
+    // 更早的记录已过保留期时按普通成功写，不会误报。
+    @Test func noEarlierRecordIsRoutine() {
+        let b = makeBoard(sources: [rust], log: [logEntry("rustup", minutesAgo: 30)])
+        #expect(b.lastRound.map(b.recovered(in:)) == [])
+    }
+
+    @Test func severalRecoveredAreCounted() {
+        let log = [logEntry("a", minutesAgo: 30), logEntry("b", minutesAgo: 30),
+                   logEntry("a", status: "failure", minutesAgo: 600), logEntry("b", status: "timeout", minutesAgo: 700)]
+        let v = makeBoard(sources: [source("a"), source("b")], log: log).verdict(at: fixedNow)
+        #expect(v.subtitle == "2 项已恢复，最近一次运行 13:30")
+    }
+
+    // last-run.json 先于日志重读到：这一轮的记录还不在日志里，看的仍是这一轮之前的最后一条。
+    @Test func roundFromLastRunLooksBeforeTheRound() {
+        let round = lastRun([stepReport("rustup", label: "Rust 工具链")], finishedAt: fixedNow.addingTimeInterval(-600))
+        let failedBefore = [logEntry("rustup", status: "failure", minutesAgo: 600)]
+        let stale = makeBoard(sources: [rust], lastRun: round, log: failedBefore)
+        #expect(stale.recovered(in: RunRound(round)) == ["rustup"])
+        // 日志已重读：这一轮自己的记录（时刻略早于 finished_at）不算“之前”。
+        let fresh = makeBoard(sources: [rust], lastRun: round,
+                              log: [logEntry("rustup", minutesAgo: 10.01)] + failedBefore)
+        #expect(fresh.recovered(in: RunRound(round)) == ["rustup"])
+        #expect(fresh.verdict(at: fixedNow).subtitle == "Rust 工具链已恢复，最近一次运行 13:50")
+    }
+}
+
+struct FailureReasonTests {
+    private func failing(_ id: String, exit: Int) -> Source {
+        var s = source(id, status: "failure")
+        s.lastExitCode = exit
+        return s
+    }
+
+    // 127、126 是 shell 的约定：找不到命令、找到了但不能执行。退出码只进悬停提示。
+    @Test func shellExitCodesReadAsWords() {
+        #expect(Board.exitText(127) == "找不到命令")
+        #expect(Board.exitText(126) == "命令无法执行")
+        #expect(Board.exitText(1) == "退出码 1")
+        #expect(Board.exitText(-1) == "退出码 -1")
+        #expect(Board.exitHelp(127) == "退出码 127")
+        #expect(Board.exitHelp(1) == nil)
+    }
+
+    @Test func rowAndLogUseTheSameWords() {
+        let b = makeBoard(sources: [failing("a", exit: 127)])
+        #expect(b.reason(for: b.sources[0]) == "找不到命令")
+        #expect(b.reasonHelp(for: b.sources[0]) == "退出码 127")
+        let entry = LogEntry(time: fixedNow, source: "a", status: "failure", exitCode: 126, duration: "1s", detail: "")
+        #expect(entry.reasonText == "命令无法执行")
+        #expect(entry.reasonHelp == "退出码 126")
+    }
+
+    @Test func singleFailureNamesItsTime() {
+        let b = makeBoard(sources: [source("a", status: "failure")],
+                          log: [logEntry("a", status: "failure", minutesAgo: 30), logEntry("a", minutesAgo: 600)])
+        #expect(b.failureLine(of: b.sources[0]) == "退出码 1 · 今天 13:30 · 最早 15:00 自动重试")
+        #expect(b.verdict(at: fixedNow).subtitle == "退出码 1，今天 13:30")
+    }
+
+    // 连续两次以上未成功时写次数，具体时刻留在日志里；数到一次成功或日志的头为止。
+    @Test func repeatedFailuresAreCounted() {
+        let log = [logEntry("a", status: "failure", minutesAgo: 30), logEntry("b", status: "failure", minutesAgo: 60),
+                   logEntry("a", status: "timeout", minutesAgo: 600), logEntry("a", minutesAgo: 1200),
+                   logEntry("a", status: "failure", minutesAgo: 2000)]
+        let b = makeBoard(sources: [failing("a", exit: 127)], log: log)
+        #expect(b.failureStreak(of: "a") == 2)
+        #expect(b.failureLine(of: b.sources[0]) == "找不到命令 · 连续 2 次 · 最早 15:00 自动重试")
+        #expect(b.verdict(at: fixedNow).subtitle == "找不到命令，连续 2 次")
+        #expect(b.verdict(at: fixedNow).hint == "退出码 127")
+    }
+
+    // 头部动作没做成时补充换成那句话，退出码不再跟着。
+    @Test func headerProblemDropsTheExitCodeHint() {
+        let failure = ActionFailure(action: "重试", reason: "获取锁失败: busy")
+        let b = makeBoard(sources: [failing("a", exit: 127)], problems: [.header: failure])
+        #expect(b.verdict(at: fixedNow).hint == nil)
+    }
+}
+
+struct LogLookupTests {
+    // 同一轮的记录在这一轮结束时写出，时刻略早于 last-run 的 finished_at。
+    @Test func findsTheEntryOfThatRound() {
+        let thisRound = LogEntry(time: fixedNow.addingTimeInterval(-0.5), source: "npm", status: "timeout",
+                                 exitCode: -1, duration: "15m0s", detail: "")
+        let b = makeBoard(log: [thisRound, logEntry("npm", status: "failure", minutesAgo: 600)])
+        #expect(b.entry(of: "npm", near: fixedNow)?.id == thisRound.id)
+        #expect(b.entry(of: "npm", near: fixedNow.addingTimeInterval(-3600)) == nil)
+        #expect(b.entry(of: "brew", near: fixedNow) == nil)
     }
 }

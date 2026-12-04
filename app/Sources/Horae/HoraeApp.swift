@@ -1,3 +1,4 @@
+import MenuBarExtraAccess
 import SwiftUI
 
 @main
@@ -14,6 +15,9 @@ struct HoraeApp: App {
         } label: {
             MenuBarMark(state: store.board().overall, clock: store.markClock)
         }
+        // 点通知时由代码打开弹窗：MenuBarExtra 没有一方接口。仍是 MenuBarExtra(.window)，
+        // 不换 NSPopover（尖角与定位错位）。MenuBarExtraAccess 要求它是紧跟 MenuBarExtra 的第一个修饰符。
+        .menuBarExtraAccess(isPresented: $store.popoverShown)
         .menuBarExtraStyle(.window)
     }
 }

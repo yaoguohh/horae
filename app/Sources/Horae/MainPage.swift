@@ -62,7 +62,7 @@ struct MainPage: View {
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .help("\(verdict.title)\n\(verdict.subtitle)")
+            .help([verdict.title, verdict.subtitle, verdict.hint].compactMap { $0 }.joined(separator: "\n"))
             if let action = board.headerAction {
                 // 提示挂在外层：置灰的按钮自己不响应悬停。
                 HStack(spacing: 0) {
@@ -291,7 +291,7 @@ private struct SourceRow: View {
                 DetailLine(text: board.failureLine(of: source), open: false, mono: false)
             }
             .buttonStyle(.plain)
-            .help("查看输出")
+            .help([board.reasonHelp(for: source), "查看输出"].compactMap { $0 }.joined(separator: "\n"))
         default:
             EmptyView()
         }

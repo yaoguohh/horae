@@ -29,6 +29,8 @@ struct PopoverView: View {
     @State private var page: Page = .main
     /// 当前页面内容的高度，窗口按它收放。
     @State private var contentHeight: CGFloat = 0
+    /// 弹窗正显示着：点通知时已开着就立刻换页，没开着等出现时再换（出现时会先回到主弹窗）。
+    @State private var visible = false
 
     var body: some View {
         content
@@ -50,10 +52,16 @@ struct PopoverView: View {
             .focusEffectDisabled()
             .focused($escFocused)
             .onAppear {
+                visible = true
                 escFocused = true
-                page = .main
+                page = store.takeLanding() ?? .main
                 flyouts.close()
                 store.popoverOpened()
+            }
+            .onDisappear { visible = false }
+            .onChange(of: store.landing) { _, landing in
+                guard visible, landing != nil, let next = store.takeLanding() else { return }
+                navigate(next)
             }
             .onExitCommand {
                 // 先关弹出菜单，再从次级页返回上一级，主弹窗时关闭。
@@ -70,7 +78,8 @@ struct PopoverView: View {
     @ViewBuilder private var content: some View {
         switch page {
         case .main: MainPage(navigate: navigate)
-        case let .log(focus): LogPage(focus: focus, navigate: navigate)
+        // 换了要定位的记录就重建日志页：已在日志页时点通知的“查看日志”也会滚到那一条。
+        case let .log(focus): LogPage(focus: focus, navigate: navigate).id(focus)
         case .settings: SettingsPage(navigate: navigate)
         case let .sources(focus): SourcesPage(focus: focus, navigate: navigate)
         }
