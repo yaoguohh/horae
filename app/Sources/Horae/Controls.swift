@@ -402,8 +402,8 @@ struct SectionLabel: View {
     }
 }
 
-/// 列表空着时的两行，落在名称的左缘上：13 号正文色写事实，11 号次要色写去路。不借分组标题的样式，
-/// 免得读成“标题下面的内容丢了”。每行一句，不靠折行。
+/// 列表空着时的两行，落在名称的左缘上：13 号正文色写事实，11 号次要色写去路（没有去路时只有一行）。
+/// 不借分组标题的样式，免得读成“标题下面的内容丢了”。每行一句，不靠折行。
 struct EmptyNote: View {
     let text: EmptyText
 
@@ -412,10 +412,12 @@ struct EmptyNote: View {
             Text(text.fact)
                 .font(Theme.Typeface.body)
                 .foregroundStyle(Theme.Palette.ink)
-            Text(text.route)
-                .font(Theme.Typeface.caption)
-                .foregroundStyle(Theme.Palette.dim)
-                .monospacedDigit()
+            if let route = text.route {
+                Text(route)
+                    .font(Theme.Typeface.caption)
+                    .foregroundStyle(Theme.Palette.dim)
+                    .monospacedDigit()
+            }
         }
         .lineLimit(1)
         .truncationMode(.tail)

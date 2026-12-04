@@ -78,6 +78,7 @@ struct MainPage: View {
                     Button(action.title) { perform(action) }
                         .buttonStyle(ControlButtonStyle())
                         .disabled(!action.enabled)
+                        .keyboardShortcut(action.runsSources ? KeyboardShortcut("r", modifiers: .command) : nil)
                 }
                 .help(waitingHelp(action))
             }
@@ -250,6 +251,16 @@ private struct SourceRow: View {
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .help(source.label)
+                        // 悬停才出现的按钮，读屏和键盘用不了：同样的几个操作挂在名称上，读屏的操作菜单里选得到。
+                        .accessibilityActions {
+                            if hasActions {
+                                Button(primaryTitle, action: primary)
+                                ForEach(menuItems().indices, id: \.self) { i in
+                                    let item = menuItems()[i]
+                                    Button(item.title, action: item.action)
+                                }
+                            }
+                        }
                     trailingArea
                         .opacity(hasActions && active ? 0 : 1)
                 }
@@ -415,26 +426,42 @@ private struct SourceRow: View {
 
     private var actions: some View {
         HStack(spacing: Theme.Space.actionsGap) {
-            if kind == .disabled {
-                Button("启用") { store.setEnabled(source.id, true, from: .source(source.id)) }
-            } else {
-                let action = kind == .unsuccessful ? "重试" : "更新"
-                Button(action) { store.run(source.id, action: action) }
+            Button(primaryTitle, action: primary)
+            if kind != .disabled {
                 FlyoutButton(owner: menuOwner, items: menuItems) {
                     Icon.more.view(size: Theme.Metric.buttonIcon)
                 }
                 .buttonStyle(ControlButtonStyle(kind: .square))
                 .help("更多")
+                .accessibilityLabel("更多")
             }
         }
         .buttonStyle(ControlButtonStyle())
     }
 
+    /// 悬停时的第一个按钮：停用的行是“启用”，未成功是“重试”，其余是“更新”。
+    private var primaryTitle: String {
+        switch kind {
+        case .disabled: "启用"
+        case .unsuccessful: "重试"
+        default: "更新"
+        }
+    }
+
+    private func primary() {
+        if kind == .disabled {
+            store.setEnabled(source.id, true, from: .source(source.id))
+        } else {
+            store.run(source.id, action: primaryTitle)
+        }
+    }
+
+    /// “更多”里的几项；停用的行没有“更多”。不放“查看日志”：未成功的行点第二行就进日志，成功的记录在日志里
+    /// 也只有时刻和时长，“上次”一列已经写了。
     private func menuItems() -> [FlyoutItem] {
+        guard kind != .disabled else { return [] }
         let id = source.id
-        let entry = board.latestEntry(of: id)?.id
         return [
-            FlyoutItem(title: "查看日志") { navigate(.log(focus: entry)) },
             FlyoutItem(title: "修改周期") { navigate(.sources(focus: id)) },
             FlyoutItem(title: "停用") { store.setEnabled(id, false, from: .source(id)) },
         ]
@@ -483,7 +510,7 @@ private struct FailureText: View {
 
 // MARK: - 底栏
 
-/// 底栏：左边暂停自动更新（暂停后变成恢复，并写明暂停到何时），右边日志与设置。
+/// 底栏：左边暂停自动更新（暂停后变成恢复，头部没在说暂停时旁边写明暂停到何时），右边日志与设置。
 private struct MainFooter: View {
     @EnvironmentObject var store: Store
     let board: Board
@@ -499,12 +526,14 @@ private struct MainFooter: View {
                     ToolbarLabel(icon: .play, text: "恢复自动更新", iconColor: Theme.Palette.accent)
                 }
                 .buttonStyle(ToolbarButtonStyle())
-                Text(board.pauseNote)
-                    .font(Theme.Typeface.caption)
-                    .foregroundStyle(Theme.Palette.dim)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                if let note = board.footerPauseNote {
+                    Text(note)
+                        .font(Theme.Typeface.caption)
+                        .foregroundStyle(Theme.Palette.dim)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             } else {
                 FlyoutButton(owner: "pause", placement: .above, items: pauseItems) {
                     ToolbarLabel(icon: .pause, text: "暂停自动更新", chevron: true)
@@ -515,6 +544,7 @@ private struct MainFooter: View {
             Button { navigate(.log(focus: nil)) } label: { Icon.log.view(size: Theme.Metric.toolIcon) }
                 .buttonStyle(IconButtonStyle())
                 .help("运行日志")
+            // ⌘, 挂在 PopoverView 一层，每一页都能用，这里不再配。
             Button { navigate(.settings) } label: { Icon.gear.view(size: Theme.Metric.toolIcon) }
                 .buttonStyle(IconButtonStyle())
                 .help("设置")

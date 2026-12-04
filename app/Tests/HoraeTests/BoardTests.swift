@@ -19,11 +19,12 @@ func logEntry(_ id: String, status: String = "success", minutesAgo: Double = 30)
 func makeBoard(
     engine: EngineState = .ready, sources: [Source] = [], current: Current? = nil, queued: Set<String> = [],
     paused: Bool = false, pausedUntil: Date? = nil, lastRun: LastRun? = nil, log: [LogEntry] = [],
-    runAllPending: Bool = false, problems: [ActionTarget: ActionFailure] = [:]
+    runAllPending: Bool = false, problems: [ActionTarget: ActionFailure] = [:], stepsRead: Bool = true, logRead: Bool = true
 ) -> Board {
     Board(
         now: fixedNow, engine: engine, sources: sources, current: current, queued: queued, paused: paused,
-        pausedUntil: pausedUntil, lastRun: lastRun, steps: [:], log: log, runAllPending: runAllPending, problems: problems
+        pausedUntil: pausedUntil, lastRun: lastRun, steps: [:], stepsRead: stepsRead, log: log, logRead: logRead,
+        runAllPending: runAllPending, problems: problems
     )
 }
 
@@ -107,6 +108,13 @@ struct VerdictTests {
         let v = makeBoard(sources: [source("a")]).verdict(at: fixedNow)
         #expect(v.title == "全部正常")
         #expect(v.subtitle == "近 14 天没有运行记录")
+    }
+
+    // 最近一轮只能从日志里找、日志又还没读完时，不说“近 14 天没有运行记录”。
+    @Test func allGoodWaitsForTheLogBeforeSayingThereAreNoRecords() {
+        let v = makeBoard(sources: [source("a")], logRead: false).verdict(at: fixedNow)
+        #expect(v.title == "全部正常")
+        #expect(v.subtitle == "正在读取日志")
     }
 
     @Test func allGoodNamesTheLatestRound() {
@@ -314,6 +322,13 @@ struct FailureReasonTests {
 }
 
 struct LogEmptyTests {
+    // 第一次读完之前不下结论：不说“近 14 天没有运行记录”，只说正在读取。
+    @Test func anUnreadLogSaysItIsReading() {
+        let b = makeBoard(logRead: false)
+        #expect(b.logEmpty(onlyUnsuccessful: false) == EmptyText(fact: "正在读取日志", route: nil))
+        #expect(b.logEmpty(onlyUnsuccessful: true) == EmptyText(fact: "正在读取日志", route: nil))
+    }
+
     @Test func noRecordsSaysWhereTheyWillAppear() {
         #expect(makeBoard().logEmpty(onlyUnsuccessful: false) == EmptyText(fact: "近 14 天没有运行记录", route: "每次更新后按天列在这里"))
         #expect(makeBoard().logEmpty(onlyUnsuccessful: true) == EmptyText(fact: "近 14 天没有运行记录", route: "每次更新后按天列在这里"))
@@ -332,13 +347,36 @@ struct LogEmptyTests {
 }
 
 struct PauseNoteTests {
+    private let tomorrow = Calendar.current.startOfDay(for: fixedNow.addingTimeInterval(86400))
+    private let later = fixedNow.addingTimeInterval(3 * 86400)
+
+    // 头部在说暂停时，暂停到何时只在头部说一次，底栏只留“恢复自动更新”。
+    @Test func aHeaderSayingThePauseLeavesTheFooterQuiet() {
+        #expect(makeBoard(sources: [source("a")], paused: true, pausedUntil: tomorrow).footerPauseNote == nil)
+        #expect(makeBoard(sources: [source("a")], paused: true).footerPauseNote == nil)
+        #expect(makeBoard(sources: [source("a")]).footerPauseNote == nil)
+    }
+
+    // 头部被正在更新或未成功占着时，由底栏说暂停到何时。
+    @Test func aBusyHeaderPutsThePauseInTheFooter() {
+        let run = makeBoard(sources: [source("a"), source("b")], current: running("a"), paused: true, pausedUntil: tomorrow)
+        #expect(run.footerPauseNote == "已暂停至明天 00:00")
+        let failed = makeBoard(sources: [source("a", status: "failure")], paused: true)
+        #expect(failed.footerPauseNote == "已暂停")
+    }
+
+    // 头部补充换成了动作出错时，头部不再说暂停到何时，底栏补上。
+    @Test func aHeaderProblemPutsThePauseInTheFooter() {
+        let problem = ActionFailure(action: "恢复", reason: "无法写入 pause.json")
+        let b = makeBoard(sources: [source("a")], paused: true, pausedUntil: later, problems: [.header: problem])
+        #expect(b.footerPauseNote == "已暂停至 12-06")
+    }
+
     // 暂停到的时刻可能以汉字开头（“明天”），也可能以数字开头（“12-06”），空格按相邻的字决定。
     @Test func pauseUntilAdjoinsTheDate() {
-        let tomorrow = Calendar.current.startOfDay(for: fixedNow.addingTimeInterval(86400))
-        #expect(makeBoard(paused: true, pausedUntil: tomorrow).pauseNote == "已暂停至明天 00:00")
-        let later = fixedNow.addingTimeInterval(3 * 86400)
-        #expect(makeBoard(paused: true, pausedUntil: later).pauseNote == "已暂停至 12-06")
-        #expect(makeBoard(paused: true).pauseNote == "已暂停")
+        let bad = [source("a", status: "failure")]
+        #expect(makeBoard(sources: bad, paused: true, pausedUntil: tomorrow).footerPauseNote == "已暂停至明天 00:00")
+        #expect(makeBoard(sources: bad, paused: true, pausedUntil: later).footerPauseNote == "已暂停至 12-06")
     }
 }
 
@@ -351,5 +389,60 @@ struct LogLookupTests {
         #expect(b.entry(of: "npm", near: fixedNow)?.id == thisRound.id)
         #expect(b.entry(of: "npm", near: fixedNow.addingTimeInterval(-3600)) == nil)
         #expect(b.entry(of: "brew", near: fixedNow) == nil)
+    }
+}
+
+struct SourcesPageTests {
+    // 读取中不下结论：只说正在读取，不说“还没有来源”，也不列预设。
+    @Test func loadingSaysNothingYet() {
+        let b = makeBoard(engine: .loading)
+        #expect(b.sourcesEmpty == EmptyText(fact: "正在读取来源", route: nil))
+        #expect(!b.offersPresets)
+        #expect(b.sourcesSummary == "正在读取来源")
+    }
+
+    // 引擎有问题时说引擎的问题，和主弹窗头部同一句；添加也做不成，不列预设。之前读到的来源不画。
+    @Test func engineTroubleSaysWhatIsWrong() {
+        let missing = makeBoard(engine: .missing)
+        #expect(missing.sourcesEmpty == EmptyText(fact: "没有找到 horae 引擎", route: "装好之前不能添加来源"))
+        #expect(missing.sourcesSummary == "没有找到 horae 引擎")
+        #expect(!missing.offersPresets)
+        let unusable = makeBoard(engine: .unusable("引擎返回的状态无法解析"))
+        #expect(unusable.sourcesEmpty == EmptyText(fact: "horae 引擎无法使用", route: "装好之前不能添加来源"))
+        let unreadable = makeBoard(engine: .unreadable("第 3 行第 9 列"), sources: [source("brew")])
+        #expect(unreadable.sourcesEmpty == EmptyText(fact: "读取来源失败", route: "改好之前不能添加来源"))
+        #expect(unreadable.sourcesSummary == "读取来源失败")
+        #expect(!unreadable.offersPresets)
+    }
+
+    // 配方的来源定义还没读完时不列预设：哪些预设已经添加要靠它判断（id 不同、命令相同的也算已添加）。
+    @Test func presetsWaitForTheRecipe() {
+        let empty = makeBoard(stepsRead: false)
+        #expect(!empty.offersPresets)
+        #expect(empty.sourcesEmpty == EmptyText(fact: "还没有来源", route: nil))
+        #expect(!makeBoard(sources: [source("a")], stepsRead: false).offersPresets)
+    }
+
+    @Test func readSourcesAreCountedAndPresetsOffered() {
+        let empty = makeBoard()
+        #expect(empty.sourcesEmpty == EmptyText(fact: "还没有来源", route: "从下面的预设里添加"))
+        #expect(empty.sourcesSummary == "还没有来源")
+        #expect(empty.offersPresets)
+        let two = makeBoard(sources: [source("a"), source("b")])
+        #expect(two.sourcesEmpty == nil)
+        #expect(two.sourcesSummary == "2 个来源")
+        #expect(two.offersPresets)
+    }
+}
+
+struct ShortcutTests {
+    // ⌘R 是头部那一下“现在跑”：全部正常时全部更新，有未成功时重试；安装说明、打开文件、添加来源不配。
+    @Test func onlyRunningActionsTakeCommandR() {
+        #expect(Board.HeaderAction.runAll(enabled: true).runsSources)
+        #expect(Board.HeaderAction.runAll(enabled: false).runsSources)
+        #expect(Board.HeaderAction.retry(ids: ["a"], count: 1).runsSources)
+        #expect(!Board.HeaderAction.installGuide.runsSources)
+        #expect(!Board.HeaderAction.openRecipe.runsSources)
+        #expect(!Board.HeaderAction.addSource.runsSources)
     }
 }

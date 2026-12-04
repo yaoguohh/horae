@@ -117,10 +117,10 @@ struct FailureLine: Equatable {
     var narrower: FailureLine { FailureLine(reason: reason, when: nil, retry: retry) }
 }
 
-/// 列表空着时的两行：一句事实，一句去路。
+/// 列表空着时的两行：一句事实，一句去路。还在读取时只有事实，没有去路。
 struct EmptyText: Equatable {
     var fact: String
-    var route: String
+    var route: String?
 }
 
 struct Verdict {
@@ -142,8 +142,12 @@ struct Board {
     let pausedUntil: Date?
     let lastRun: LastRun?
     let steps: [String: ConfigStep]
+    /// 配方里的来源定义读到过没有。读到之前 steps 是空的，不能拿它判断哪些预设已经添加。
+    let stepsRead: Bool
     /// 运行日志，新的在前。
     let log: [LogEntry]
+    /// 日志读到过没有。读到之前 log 是空的，不能说“没有运行记录”。
+    let logRead: Bool
     /// app 起的“全部更新”还没结束。
     let runAllPending: Bool
     /// 最近一次没做成的动作，写在那一行第二行。
@@ -224,6 +228,14 @@ struct Board {
             case let .runAll(enabled): enabled
             case let .retry(ids, _): !ids.isEmpty
             case .installGuide, .openRecipe, .addSource: true
+            }
+        }
+
+        /// 跑来源的那一下（全部更新，有未成功时是重试），配 ⌘R。
+        var runsSources: Bool {
+            switch self {
+            case .runAll, .retry: true
+            case .installGuide, .openRecipe, .addSource: false
             }
         }
     }
@@ -433,8 +445,8 @@ struct Board {
             return Verdict(title: "还没有运行过", subtitle: neverRanNote)
         }
         guard let round = lastRound else {
-            // 跑过，但最近一轮已经随日志过了保留期。
-            return Verdict(title: "全部正常", subtitle: "近 \(Engine.logRetentionDays) 天没有运行记录")
+            // 跑过，但最近一轮已经随日志过了保留期；日志还没读完时不下这个结论。
+            return Verdict(title: "全部正常", subtitle: logRead ? "近 \(Engine.logRetentionDays) 天没有运行记录" : "正在读取日志")
         }
         let when = Format.adjoin("最近一次运行", Format.column(round.finishedAt, now: now))
         let back = recovered(in: round)
@@ -451,15 +463,46 @@ struct Board {
         return due > 0 ? "\(due) 个来源已到期，下次检查时开始" : "来源都已停用"
     }
 
-    /// 底栏左侧在暂停时写明暂停到何时。
-    var pauseNote: String {
-        pausedUntil.map { Format.adjoin("已暂停至", Format.prose($0, now: now)) } ?? "已暂停"
+    /// 底栏“恢复自动更新”旁写的暂停时限。暂停到何时只说一次：头部在说暂停时（没有正在更新、没有未成功，
+    /// 和 tableVerdict 的优先级一致）由头部说，这里为 nil；头部被正在更新、未成功占着，或补充换成了动作出错时，
+    /// 由底栏说。没暂停时为 nil。
+    var footerPauseNote: String? {
+        guard paused else { return nil }
+        let headerSaysIt = running == nil && unsuccessful.isEmpty && problem(.header) == nil
+        if headerSaysIt { return nil }
+        return pausedUntil.map { Format.adjoin("已暂停至", Format.prose($0, now: now)) } ?? "已暂停"
+    }
+
+    // MARK: 管理来源
+
+    /// 读出了来源（有或没有）、也读完了配方里的来源定义才列预设：读取中不下结论，引擎有问题时添加也做不成；
+    /// 已有来源的 id 不同、命令和预设相同时也算已添加，要等来源定义读到才判断得了。
+    var offersPresets: Bool { stepsRead && (content == .empty || content == .table) }
+
+    /// 管理来源没有来源表时的两行，事实和主弹窗头部同一句：读取中只说正在读取，引擎有问题时说引擎的问题，
+    /// 还没有来源时说从预设添加（来源定义没读完、预设还没列出时不写这句）。已有来源时为 nil。
+    var sourcesEmpty: EmptyText? {
+        let route: String?
+        switch content {
+        case .table: return nil
+        case .loading: route = nil
+        case .missing, .unusable: route = "装好之前不能添加来源"
+        case .unreadable: route = "改好之前不能添加来源"
+        case .empty: route = offersPresets ? "从下面的预设里添加" : nil
+        }
+        return EmptyText(fact: verdict(at: now).title, route: route)
+    }
+
+    /// 设置页“管理来源”一行的说明：读出来源时写个数，否则和主弹窗头部同一句。
+    var sourcesSummary: String {
+        content == .table ? "\(sources.count) 个来源" : verdict(at: now).title
     }
 
     // MARK: 日志
 
     /// 运行日志没有可列的记录时的两行；有记录可列时为 nil。onlyUnsuccessful 是打开着“只看未成功”。
     func logEmpty(onlyUnsuccessful: Bool) -> EmptyText? {
+        guard logRead else { return EmptyText(fact: "正在读取日志", route: nil) }
         let days = Engine.logRetentionDays
         if log.isEmpty { return EmptyText(fact: "近 \(days) 天没有运行记录", route: "每次更新后按天列在这里") }
         guard onlyUnsuccessful, !log.contains(where: \.isUnsuccessful) else { return nil }
@@ -468,9 +511,6 @@ struct Board {
 
     /// 这个来源最近一条未成功的记录。
     func failedEntry(of id: String) -> LogEntry? { log.first { $0.source == id && $0.isUnsuccessful } }
-
-    /// 这个来源最近一条记录。
-    func latestEntry(of id: String) -> LogEntry? { log.first { $0.source == id } }
 
     /// 这个来源在结束于 time 的那一轮里的记录：同一轮的日志在结束时一次写出，离结束不到 roundWindow。
     func entry(of id: String, near time: Date) -> LogEntry? {

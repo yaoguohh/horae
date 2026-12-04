@@ -71,7 +71,7 @@ make install-app   # 构建 + 拷贝到 ~/Applications
 
 app 读写同一份 `~/.config/horae/recipes.toml`，所以也要装好引擎（`make install`）—— app 是前端，不是替代品。
 
-**自动更新。** app 经 [Sparkle](https://sparkle-project.org) 自更新：后台检查 appcast，也可在 设置 → 软件更新 手动检查。更新用 Sparkle 的 EdDSA 签名校验，无需 Apple 公证。
+**自动更新。** app 经 [Sparkle](https://sparkle-project.org) 自更新：后台检查 appcast，也可在设置页底部点“检查新版本”手动检查。更新用 Sparkle 的 EdDSA 签名校验，无需 Apple 公证。
 
 ## 快速开始
 

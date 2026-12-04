@@ -36,14 +36,16 @@ struct PresetShelf {
     }
 }
 
-/// 管理来源：从设置进，返回回到设置。已添加的来源有命令预览、周期和开关；下面是可添加的预设，
-/// 这台 Mac 上没找到命令的另列一组；底部可以打开 recipes.toml。移除来源在行的右键菜单里，确认一次后才删。
+/// 管理来源：从设置或来源行的“修改周期”进，返回回到来的那一页。已添加的来源有命令预览、周期和开关；下面是可添加的预设，
+/// 这台 Mac 上没找到命令的另列一组；底部可以打开 recipes.toml。移除来源在行悬停时出现的“更多”里，确认一次后才删。
 /// 来源配好以后这一页主要用来改周期和开关，预设收成一行“从预设添加”，点开在原地展开；没有来源时直接列出。
+/// 引擎没读出来源时和主弹窗一样：读取中不下结论，只说正在读取；引擎有问题时说是什么问题，不列预设
+/// （添加也做不成），找不到引擎或引擎无法使用时底部换成安装说明。
 struct SourcesPage: View {
     @EnvironmentObject var store: Store
-    /// 从来源表的“修改周期…”进来时，滚到并标出的来源。
+    /// 从来源行的“修改周期”进来时，滚到并标出的来源。
     let focus: String?
-    let navigate: (Page) -> Void
+    let back: () -> Void
     /// 正在确认移除的来源。
     @State private var confirming: String?
     /// 有来源时，预设是否展开着。
@@ -54,29 +56,32 @@ struct SourcesPage: View {
         let shelf = PresetShelf(presets: store.presets, sourceIDs: Set(board.sources.map(\.id)),
                                 steps: Array(board.steps.values), located: store.located)
         VStack(spacing: 0) {
-            SubpageHeader(title: "管理来源") { navigate(.settings) }
+            SubpageHeader(title: "管理来源", back: back)
             ScrollViewReader { proxy in
                 FittedScroll(maxHeight: Theme.Metric.pageMaxHeight) {
                     VStack(alignment: .leading, spacing: 0) {
-                        if board.sources.isEmpty {
-                            EmptyNote(text: EmptyText(fact: "还没有来源", route: "从下面的预设里添加"))
-                        } else {
+                        if let empty = board.sourcesEmpty {
+                            EmptyNote(text: empty)
+                        }
+                        if board.content == .table {
                             SectionLabel("已添加", note: "关掉开关后，自动和手动都会跳过")
+                            ForEach(board.sources) { source in
+                                // 从“修改周期”进来时，那一行在这一页上一直标着；刚添加的标一下再淡掉（出现时不动画）。
+                                ManagedRow(board: board, source: source,
+                                           highlighted: focus == source.id || store.justAdded == source.id, confirming: $confirming)
+                                .animation(store.justAdded == nil ? Theme.Motion.addedFadeOut : nil, value: store.justAdded)
+                                .id(source.id)
+                            }
                         }
-                        ForEach(board.sources) { source in
-                            // 从“修改周期…”进来时，那一行在这一页上一直标着；刚添加的标一下再淡掉（出现时不动画）。
-                            ManagedRow(board: board, source: source,
-                                       highlighted: focus == source.id || store.justAdded == source.id, confirming: $confirming)
-                            .animation(store.justAdded == nil ? Theme.Motion.addedFadeOut : nil, value: store.justAdded)
-                            .id(source.id)
-                        }
-                        if shelf.isEmpty {
-                            SectionLabel("可添加", note: "预设都已添加")
-                        } else if !board.sources.isEmpty {
-                            PresetDisclosure(summary: shelf.summary, open: $presetsOpen)
-                        }
-                        if board.sources.isEmpty || presetsOpen {
-                            presetSections(shelf, board: board)
+                        if board.offersPresets {
+                            if shelf.isEmpty {
+                                SectionLabel("可添加", note: "预设都已添加")
+                            } else if board.content == .table {
+                                PresetDisclosure(summary: shelf.summary, open: $presetsOpen)
+                            }
+                            if board.content == .empty || presetsOpen {
+                                presetSections(shelf, board: board)
+                            }
                         }
                     }
                     .padding(.top, Theme.Space.scrollTop)
@@ -98,10 +103,18 @@ struct SourcesPage: View {
                 }
             }
             ToolbarFooter {
-                Button { NSWorkspace.shared.open(Engine.recipeURL) } label: {
-                    ToolbarLabel(icon: .external, text: "在编辑器中打开 recipes.toml")
+                // 找不到引擎或引擎无法使用时，这一页能推进的一步和主弹窗头部一样是安装说明。
+                if board.headerAction == .installGuide {
+                    Button { NSWorkspace.shared.open(Engine.installGuideURL) } label: {
+                        ToolbarLabel(icon: .external, text: "安装说明")
+                    }
+                    .buttonStyle(ToolbarButtonStyle())
+                } else {
+                    Button { NSWorkspace.shared.open(Engine.recipeURL) } label: {
+                        ToolbarLabel(icon: .external, text: "在编辑器中打开 recipes.toml")
+                    }
+                    .buttonStyle(ToolbarButtonStyle())
                 }
-                .buttonStyle(ToolbarButtonStyle())
                 Spacer(minLength: 0)
             }
         }
@@ -133,8 +146,11 @@ struct SourcesPage: View {
 }
 
 /// 已添加的来源：品牌图标、名称与命令预览、周期下拉、开关。停用时图标去色、名称变淡。
+/// 悬停时周期左边出现“更多”，里面是“移除…”，和来源表的行一样是自绘的弹出菜单（不用右键菜单：系统菜单的高亮是
+/// 实心蓝，界面上也看不见入口）。“更多”出现时命令预览让出位置、多截一点，周期和开关不动；全文在悬停提示里。
 private struct ManagedRow: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject var flyouts: FlyoutModel
     let board: Board
     let source: Source
     let highlighted: Bool
@@ -143,9 +159,12 @@ private struct ManagedRow: View {
 
     private var step: ConfigStep? { board.steps[source.id] }
     private var command: String { step?.commandText ?? "" }
+    private var menuOwner: String { "managed:\(source.id)" }
 
     var body: some View {
         let removing = confirming == source.id
+        // “更多”菜单开着时，这一行保持悬停的样子。
+        let active = hovered || flyouts.isOpen(menuOwner)
         HStack(spacing: Theme.Space.column) {
             SourceIconView(id: source.id, active: source.enabled)
             VStack(alignment: .leading, spacing: Theme.Space.subline) {
@@ -153,6 +172,15 @@ private struct ManagedRow: View {
                     .font(Theme.Typeface.body)
                     .foregroundStyle(source.enabled ? Theme.Palette.ink : Theme.Palette.dim)
                     .help(source.label)
+                    // 悬停才出现的“更多”读屏用不了：“移除…”挂在名称上，读屏的操作菜单里选得到。
+                    .accessibilityActions {
+                        if !removing {
+                            ForEach(menuItems().indices, id: \.self) { i in
+                                let item = menuItems()[i]
+                                Button(item.title, action: item.action)
+                            }
+                        }
+                    }
                 secondLine(removing: removing)
             }
             .lineLimit(1)
@@ -168,6 +196,14 @@ private struct ManagedRow: View {
                 }
                 .buttonStyle(ControlButtonStyle())
             } else {
+                if active {
+                    FlyoutButton(owner: menuOwner, items: menuItems) {
+                        Icon.more.view(size: Theme.Metric.buttonIcon)
+                    }
+                    .buttonStyle(ControlButtonStyle(kind: .square))
+                    .help("更多")
+                    .accessibilityLabel("更多")
+                }
                 cadence
                 Toggle("启用", isOn: Binding(get: { source.enabled }, set: { store.setEnabled(source.id, $0, from: .managed(source.id)) }))
                     .toggleStyle(PaneSwitchStyle())
@@ -178,18 +214,21 @@ private struct ManagedRow: View {
         .padding(.horizontal, Theme.Space.rowInset)
         .padding(.vertical, Theme.Space.rowVertical)
         .contentShape(Rectangle())
-        .rowBackground(hovered || highlighted)
+        .rowBackground(active || highlighted)
         .onHover { hovered = $0 }
-        .contextMenu {
-            Button("移除此来源…") { confirming = source.id }
-        }
         .scrollStop()
     }
 
+    private func menuItems() -> [FlyoutItem] {
+        let id = source.id
+        return [FlyoutItem(title: "移除…") { confirming = id }]
+    }
+
     /// 名称下面一行：确认移除时说会删掉什么；上次修改周期、移除、启停没做成时写原因；平时是命令预览。
+    /// 确认的那句要在“取消”“移除”旁边整句放得下，“删掉”不能被截掉，也不靠悬停提示补全。
     @ViewBuilder private func secondLine(removing: Bool) -> some View {
         if removing {
-            Text("命令和周期会从 recipes.toml 里一起删掉")
+            Text("从 recipes.toml 里删掉这个来源")
                 .font(Theme.Typeface.caption)
                 .foregroundStyle(Theme.Palette.dim)
         } else if let problem = board.problem(.managed(source.id)) {
@@ -223,13 +262,8 @@ private struct ManagedRow: View {
     }
 
     private func cadenceItems(_ current: Cadence) -> [FlyoutItem] {
-        var choices = Cadence.choices
-        if !choices.contains(current) {
-            choices.append(current)
-            choices.sort { $0.interval < $1.interval }
-        }
         let id = source.id
-        return choices.map { choice in
+        return Cadence.choices(including: current).map { choice in
             FlyoutItem(title: choice.sentence, checked: choice == current) { store.setCadence(id, choice) }
         }
     }

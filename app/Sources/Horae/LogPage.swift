@@ -7,7 +7,7 @@ struct LogPage: View {
     @EnvironmentObject var store: Store
     /// 打开时滚到并展开的记录；没有时展开最新一条未成功的。
     let focus: String?
-    let navigate: (Page) -> Void
+    let back: () -> Void
     @State private var onlyUnsuccessful = false
     /// 点过任一条以后，展开哪一条由 expanded 决定（nil 是全部收起）。
     @State private var expandedByUser = false
@@ -18,7 +18,7 @@ struct LogPage: View {
         let entries = board.log.filter { !onlyUnsuccessful || $0.isUnsuccessful }
         let open = expandedByUser ? expanded : focus ?? board.log.first(where: \.isUnsuccessful)?.id
         VStack(spacing: 0) {
-            SubpageHeader(title: "运行日志", back: { navigate(.main) }) {
+            SubpageHeader(title: "运行日志", back: back) {
                 Button("只看未成功") { onlyUnsuccessful.toggle() }
                     .buttonStyle(ControlButtonStyle(selected: onlyUnsuccessful))
                     .accessibilityAddTraits(onlyUnsuccessful ? .isSelected : [])

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// 弹窗里的页面。日志、设置、管理来源都在同一个弹窗里换页，左上角返回上一级。
+/// 弹窗里的页面。日志、设置、管理来源都在同一个弹窗里换页，左上角返回来的那一页。
 enum Page: Equatable {
     case main
     /// focus：打开时滚到并展开的那条记录（LogEntry.id）。
@@ -10,13 +10,38 @@ enum Page: Equatable {
     /// focus：打开时滚到并标出的来源。
     case sources(focus: String?)
 
-    /// 返回与 Esc 回到哪一页；主弹窗没有上一级。管理来源从设置进，回到设置。
-    var parent: Page? {
-        switch self {
-        case .main: nil
-        case .log, .settings: .main
-        case .sources: .settings
+    /// 同一页，不论定位到哪一条。
+    fileprivate func sameKind(as other: Page) -> Bool {
+        switch (self, other) {
+        case (.main, .main), (.log, .log), (.settings, .settings), (.sources, .sources): true
+        default: false
         }
+    }
+}
+
+/// 弹窗里走过的页面，最底下是主弹窗。返回与 Esc 各退一格，回到来的那一页：管理来源从设置进就回设置，
+/// 从来源行的“修改周期”进就回主弹窗。
+struct PageStack: Equatable {
+    private(set) var pages: [Page] = [.main]
+
+    /// 点通知打开弹窗时直接落在 landing，返回回主弹窗。
+    init(landing: Page? = nil) {
+        if let landing { push(landing) }
+    }
+
+    var current: Page { pages[pages.count - 1] }
+
+    var canGoBack: Bool { pages.count > 1 }
+
+    /// 进一页。走过的页面（定位不同也算同一页）不叠第二层：退回到它，换成新的定位。页面之间互相跳也不会越叠越深。
+    mutating func push(_ page: Page) {
+        if let i = pages.firstIndex(where: { $0.sameKind(as: page) }) { pages.removeSubrange(i...) }
+        pages.append(page)
+    }
+
+    /// 退一格；已在主弹窗时不动。
+    mutating func pop() {
+        if canGoBack { pages.removeLast() }
     }
 }
 
@@ -26,7 +51,7 @@ struct PopoverView: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var escFocused: Bool
     @StateObject private var flyouts = FlyoutModel()
-    @State private var page: Page = .main
+    @State private var stack = PageStack()
     /// 当前页面内容的高度，窗口按它收放。
     @State private var contentHeight: CGFloat = 0
     /// 弹窗正显示着：点通知时已开着就立刻换页，没开着等出现时再换（出现时会先回到主弹窗）。
@@ -40,6 +65,8 @@ struct PopoverView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             .coordinateSpace(name: FlyoutLayer.space)
             .overlay { FlyoutLayer() }
+            // ⌘, 在每一页都进设置，所以挂在弹窗这一层，不挂在主弹窗的齿轮上。
+            .background { SettingsShortcut(action: openSettings) }
             // 窗口还没收回时内容贴顶，底色铺满整个窗口。
             .frame(maxHeight: .infinity, alignment: .top)
             .background { PanelBackground() }
@@ -54,7 +81,7 @@ struct PopoverView: View {
             .onAppear {
                 visible = true
                 escFocused = true
-                page = store.takeLanding() ?? .main
+                stack = PageStack(landing: store.takeLanding())
                 flyouts.close()
                 store.popoverOpened()
             }
@@ -64,11 +91,11 @@ struct PopoverView: View {
                 navigate(next)
             }
             .onExitCommand {
-                // 先关弹出菜单，再从次级页返回上一级，主弹窗时关闭。
+                // 先关弹出菜单，再从次级页退回来的那一页，主弹窗时关闭。
                 if flyouts.open != nil {
                     flyouts.close()
-                } else if let parent = page.parent {
-                    navigate(parent)
+                } else if stack.canGoBack {
+                    back()
                 } else {
                     dismiss()
                 }
@@ -76,18 +103,43 @@ struct PopoverView: View {
     }
 
     @ViewBuilder private var content: some View {
-        switch page {
+        switch stack.current {
         case .main: MainPage(navigate: navigate)
         // 换了要定位的记录就重建日志页：已在日志页时点通知的“查看日志”也会滚到那一条。
-        case let .log(focus): LogPage(focus: focus, navigate: navigate).id(focus)
-        case .settings: SettingsPage(navigate: navigate)
-        case let .sources(focus): SourcesPage(focus: focus, navigate: navigate)
+        case let .log(focus): LogPage(focus: focus, back: back).id(focus)
+        case .settings: SettingsPage(navigate: navigate, back: back)
+        case let .sources(focus): SourcesPage(focus: focus, back: back)
         }
     }
 
     private func navigate(_ next: Page) {
         flyouts.close()
-        page = next
+        stack.push(next)
+    }
+
+    private func back() {
+        flyouts.close()
+        stack.pop()
+    }
+
+    /// 已在设置页时什么也不做；在别的页面上进设置，走过设置的就退回到它（见 PageStack.push）。
+    private func openSettings() {
+        guard stack.current != .settings else { return }
+        navigate(.settings)
+    }
+}
+
+/// 只为接住 ⌘, 的按钮：看不见、不占地方、点不到，读屏也跳过它。
+private struct SettingsShortcut: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button("设置", action: action)
+            .keyboardShortcut(",", modifiers: .command)
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

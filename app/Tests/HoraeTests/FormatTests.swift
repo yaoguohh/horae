@@ -54,6 +54,19 @@ struct CadenceTests {
     @Test func absurdlyLongCadencesAreNotChoosable() {
         #expect(Cadence("99999999999999999w") == nil)
     }
+
+    // 下拉只留常用的六档，示例和预设用到的每 3 小时、每天、每周都在里面。
+    @Test func choicesAreTheSixCommonCadences() {
+        #expect(Cadence.choices.map(\.text) == ["3h", "6h", "12h", "1d", "3d", "1w"])
+    }
+
+    // 当前值不在档位里时按长短插进去，下拉里仍勾得出它；在档位里时不重复。
+    @Test func theCurrentCadenceIsAlwaysAChoice() {
+        #expect(Cadence.choices(including: Cadence(count: 6, unit: .hour)) == Cadence.choices)
+        #expect(Cadence.choices(including: Cadence(count: 8, unit: .hour)).map(\.text) == ["3h", "6h", "8h", "12h", "1d", "3d", "1w"])
+        #expect(Cadence.choices(including: Cadence(count: 90, unit: .minute)).first?.text == "90m")
+        #expect(Cadence.choices(including: Cadence(count: 2, unit: .week)).last?.text == "2w")
+    }
 }
 
 struct OutputTests {

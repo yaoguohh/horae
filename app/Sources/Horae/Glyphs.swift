@@ -400,7 +400,7 @@ struct Spinning<Content: View>: View {
 /// 控件图标：16 格、1.5 线宽、圆头，几何照抄原型 shared.js 的 ICONS。
 enum Icon {
     case chevronRight, chevronLeft, chevronDown, updown, more, folder, external
-    case pause, play, log, gear, stack, bell, power, download, check, plus
+    case pause, play, log, gear, stack, bell, power, check, plus
 
     var geometry: GlyphGeometry {
         switch self {
@@ -481,12 +481,6 @@ enum Icon {
                 $0.addLines([CGPoint(x: 8, y: 2.5), CGPoint(x: 8, y: 7.5)])
                 $0.move(to: CGPoint(x: 11.1, y: 4.4))
                 $0.addArc(center: CGPoint(x: 8, y: 7.8), radius: 4.6, startAngle: .degrees(-47.6), endAngle: .degrees(227.6), clockwise: false)
-            }
-        case .download:
-            GlyphGeometry {
-                $0.addLines([CGPoint(x: 8, y: 3), CGPoint(x: 8, y: 10)])
-                $0.addLines([CGPoint(x: 5, y: 7.5), CGPoint(x: 8, y: 10.5), CGPoint(x: 11, y: 7.5)])
-                $0.addLines([CGPoint(x: 3.5, y: 13), CGPoint(x: 12.5, y: 13)])
             }
         case .check:
             GlyphGeometry { $0.addLines([CGPoint(x: 3.5, y: 8.5), CGPoint(x: 6.5, y: 11.5), CGPoint(x: 12.5, y: 4.5)]) }

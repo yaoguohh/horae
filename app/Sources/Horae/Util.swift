@@ -155,13 +155,17 @@ struct Cadence: Equatable {
         }
     }
 
-    /// 管理来源里周期下拉的常用档位。
+    /// 管理来源里周期下拉的常用档位。只留六档，下拉不至于遮住大半个页面；示例和预设用到的都在里面。
     static let choices: [Cadence] = [
-        Cadence(count: 1, unit: .hour), Cadence(count: 2, unit: .hour), Cadence(count: 4, unit: .hour),
-        Cadence(count: 6, unit: .hour), Cadence(count: 8, unit: .hour), Cadence(count: 12, unit: .hour),
-        Cadence(count: 1, unit: .day), Cadence(count: 2, unit: .day), Cadence(count: 3, unit: .day),
-        Cadence(count: 1, unit: .week), Cadence(count: 2, unit: .week),
+        Cadence(count: 3, unit: .hour), Cadence(count: 6, unit: .hour), Cadence(count: 12, unit: .hour),
+        Cadence(count: 1, unit: .day), Cadence(count: 3, unit: .day), Cadence(count: 1, unit: .week),
     ]
+
+    /// 某一行的下拉：当前值不在档位里时按长短插进去，下拉里仍勾得出它。
+    static func choices(including current: Cadence) -> [Cadence] {
+        guard !choices.contains(current) else { return choices }
+        return (choices + [current]).sorted { $0.interval < $1.interval }
+    }
 
     init(count: Int, unit: Unit) {
         self.count = count

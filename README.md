@@ -71,7 +71,7 @@ make install-app   # build + copy to ~/Applications
 
 The app reads and writes the same `~/.config/horae/recipes.toml`, so install the engine (`make install`) too — the app is a frontend, not a replacement.
 
-**Auto-update.** The app updates itself via [Sparkle](https://sparkle-project.org): it checks the appcast in the background and offers a manual check in Settings → Software update. Updates are verified with Sparkle's EdDSA signatures, so no Apple notarization is required.
+**Auto-update.** The app updates itself via [Sparkle](https://sparkle-project.org): it checks the appcast in the background and offers a manual check with the "检查新版本" (Check for updates) button at the bottom of Settings. Updates are verified with Sparkle's EdDSA signatures, so no Apple notarization is required.
 
 ## Quick start
 

@@ -32,6 +32,15 @@ struct NotifyPolicyTests {
     }
 }
 
+struct LoginNoteTests {
+    // “登录时打开”的说明讲 app 常驻能换来什么，随通知设置变；用词和通知的三档一样，超时也算未成功。
+    @Test func loginNoteFollowsTheNotificationSetting() {
+        #expect(NotifyPolicy.unsuccessful.loginNote == "常驻菜单栏，未成功时发通知")
+        #expect(NotifyPolicy.everyRound.loginNote == "常驻菜单栏，每次更新后发通知")
+        #expect(NotifyPolicy.never.loginNote == "常驻菜单栏")
+    }
+}
+
 struct RunNoticePolicyTests {
     private let clean = lastRun([stepReport("brew")])
     private let failing = lastRun([stepReport("brew"), stepReport("npm", "timeout")])

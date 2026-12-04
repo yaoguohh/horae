@@ -147,14 +147,12 @@ enum Theme {
         static let scrollTop: CGFloat = 4
         static let settingsTop: CGFloat = 6
         static let scrollBottom: CGFloat = 2
-        /// 分组标题上下。
+        /// 分组标题上下。设置页里管理来源和下面的设置之间也空 sectionTop，不画线。
         static let sectionTop: CGFloat = 8
         static let sectionBottom: CGFloat = 3
         /// 列表空着时那两行的上下。
         static let emptyTop: CGFloat = 12
         static let emptyBottom: CGFloat = 14
-        /// 设置页的分隔线上下。
-        static let separatorVertical: CGFloat = 4
         /// 次级页的页脚：上方留白与内边距。
         static let pageFooterTop: CGFloat = 2
         static let pageFooterPadTop: CGFloat = 7

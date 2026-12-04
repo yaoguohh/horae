@@ -20,6 +20,16 @@ enum NotifyPolicy: String, CaseIterable, Identifiable {
         }
     }
 
+    /// 设置页“登录时打开”的说明：通知只由 app 发，app 常驻才收得到，说明讲常驻换来什么。
+    /// 用词和这三档一样，“未成功”包括超时。从不发通知时只剩常驻。
+    var loginNote: String {
+        switch self {
+        case .everyRound: "常驻菜单栏，每次更新后发通知"
+        case .unsuccessful: "常驻菜单栏，未成功时发通知"
+        case .never: "常驻菜单栏"
+        }
+    }
+
     /// 存着的值；没存过或认不出（旧版本存的 on_change 之类）时用默认。
     static func stored(_ raw: String?) -> NotifyPolicy {
         raw.flatMap(NotifyPolicy.init(rawValue:)) ?? standard

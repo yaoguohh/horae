@@ -40,8 +40,9 @@ final class Store: ObservableObject {
     /// app 自己起的、还没结束的 horae run：活着时同一件事不再起第二个（引擎串行执行，重复起只会多排一轮）。
     @Published private var runs: [UUID: AppRun] = [:]
     // 配方里的来源定义(周期、命令)与运行日志：弹窗打开时、运行结束后、增删改来源后重读。
-    @Published private(set) var steps: [ConfigStep] = []
-    @Published private(set) var log: [LogEntry] = []
+    // 第一次读到之前是 nil：空数组会被读成“没有来源定义”“没有运行记录”，界面据此下结论。
+    @Published private(set) var steps: [ConfigStep]?
+    @Published private(set) var log: [LogEntry]?
     // 预设随 app 打包，不会变。
     let presets = Engine.loadPresets()
     /// 预设要的命令在这台 Mac 上的位置（horae config which）；还没查到或引擎查不了时为 nil，界面不下结论。
@@ -183,14 +184,17 @@ final class Store: ObservableObject {
             paused: reading.status?.paused == true,
             pausedUntil: reading.status?.pausedUntil,
             lastRun: lastRun,
-            steps: Dictionary(steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
-            log: log,
+            steps: Dictionary((steps ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
+            stepsRead: steps != nil,
+            log: log ?? [],
+            logRead: log != nil,
             runAllPending: runAllPending,
             problems: problems
         )
     }
 
-    // 读不出来时保留上一次的来源定义；引擎出了什么问题由 status 那一路显示。
+    // 读不出来时保留上一次的来源定义；从没读到过就一直是 nil，管理来源不列预设（添加也会出同样的错）。
+    // 引擎出了什么问题由 status 那一路显示。
     private func reloadSteps() {
         Task.detached(priority: .utility) {
             let result = Engine.configList()
@@ -336,7 +340,7 @@ final class Store: ObservableObject {
 
     // setCadence 只改周期：以 config list 读到的完整定义 upsert，env/timeout/shell 原样保留。
     func setCadence(_ id: String, _ cadence: Cadence) {
-        guard var step = steps.first(where: { $0.id == id }), step.cadence != cadence.text else { return }
+        guard var step = steps?.first(where: { $0.id == id }), step.cadence != cadence.text else { return }
         step.cadence = cadence.text
         let updated = step
         editRecipe(.managed(id), "修改周期") { Engine.configAdd(updated) }
