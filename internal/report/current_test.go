@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -69,5 +70,33 @@ func TestReadCurrent(t *testing.T) {
 	}
 	if _, err := ReadCurrent(path); err == nil {
 		t.Error("a broken current.json should be an error")
+	}
+}
+
+// 引擎被强杀时来不及把 running 清掉。读的一方按进度里记的进程号和进程启动时刻认出：进程已不在，
+// 或进程号已归了别的进程（启动时刻对不上），这份进度就是被丢下的。查不了、较旧的引擎没写进程号时不下结论。
+func TestCurrentAbandoned(t *testing.T) {
+	started := time.Date(2026, 12, 4, 16, 39, 50, 120_000_000, time.UTC)
+	running := Current{Running: true, Step: "brew", PID: 4242, ProcessStartedAt: started}
+	gone := func(int) (time.Time, bool, error) { return time.Time{}, false, nil }
+	same := func(int) (time.Time, bool, error) { return started.Truncate(time.Second), true, nil }
+	reused := func(int) (time.Time, bool, error) { return started.Add(2 * time.Hour), true, nil }
+	broken := func(int) (time.Time, bool, error) { return time.Time{}, false, errors.New("ps: not found") }
+	for _, tc := range []struct {
+		name  string
+		cur   Current
+		probe ProcessProbe
+		want  bool
+	}{
+		{"the engine is still there", running, same, false},
+		{"the engine is gone", running, gone, true},
+		{"the pid now belongs to another process", running, reused, true},
+		{"the process cannot be looked up", running, broken, false},
+		{"an older engine wrote no pid", Current{Running: true, Step: "brew"}, gone, false},
+		{"nothing is running", Current{}, gone, false},
+	} {
+		if got := tc.cur.Abandoned(tc.probe); got != tc.want {
+			t.Errorf("%s: Abandoned = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

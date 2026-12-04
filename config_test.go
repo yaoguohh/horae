@@ -2,11 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"horae/internal/paths"
+	"horae/internal/report"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // isolate 把配置与状态目录指到临时目录，返回 recipes.toml 的路径（文件尚不存在）。
@@ -162,5 +166,28 @@ func TestConfigWhichExpandsHomeInPaths(t *testing.T) {
 func TestConfigWhichWithoutNamesIsAUsageError(t *testing.T) {
 	if _, code := capture(t, "", func() int { return cmdConfig([]string{"which"}) }); code != 2 {
 		t.Errorf("config which without names exit = %d, want 2", code)
+	}
+}
+
+// 引擎被强杀后 current.json 停在 running: true：status 认出写它的进程已不在，不再写“正在更新”。
+func TestStatusIgnoresARunLeftBehindByAKilledEngine(t *testing.T) {
+	isolate(t)
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	write := func(pid int, started time.Time) {
+		c := report.Current{Running: true, Step: "brew", Label: "Homebrew", Index: 1, Total: 1, StartedAt: time.Now(), PID: pid, ProcessStartedAt: started}
+		if err := report.WriteCurrent(paths.Current(), c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(cmd.Process.Pid, time.Now())
+	if out, _ := capture(t, "", func() int { return cmdStatus(nil) }); out != "还没有来源\n" {
+		t.Errorf("a killed engine's run should not show: %q", out)
+	}
+	write(os.Getpid(), engineStartedAt)
+	if out, _ := capture(t, "", func() int { return cmdStatus(nil) }); !strings.HasPrefix(out, "正在更新 Homebrew") {
+		t.Errorf("a live engine's run should show: %q", out)
 	}
 }

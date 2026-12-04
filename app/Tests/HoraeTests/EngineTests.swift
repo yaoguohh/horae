@@ -150,3 +150,54 @@ struct ContractTests {
         #expect(lr.steps.first?.outputTail == "boom")
     }
 }
+
+// 引擎被强杀时 current.json 停在 running: true。引擎在进度里记下自己的进程号和进程启动时刻，
+// app 读的时候发现进程已不在，或进程号已归了别的进程（启动时刻对不上），就当没有在运行。
+struct AbandonedRunTests {
+    private let started = Date(timeIntervalSince1970: 1_796_373_590.12)
+
+    private func running(pid: Int32? = 4242, startedAt: Date? = nil) -> Current {
+        Current(running: true, step: "brew", label: "Homebrew", index: 1, total: 1, startedAt: started, lastLines: [],
+                pid: pid, processStartedAt: startedAt ?? started)
+    }
+
+    @Test func decodesTheEngineProcessAsGoWritesIt() throws {
+        let json = #"{"running": true, "step": "brew", "started_at": "2026-12-04T16:40:02.5+08:00", "pid": 4242, "process_started_at": "2026-12-04T16:39:50.123456789+08:00"}"#
+        let c = try Engine.decoder.decode(Current.self, from: Data(json.utf8))
+        #expect(c.pid == 4242)
+        #expect(abs((c.processStartedAt ?? .distantPast).timeIntervalSince1970 - 1_796_373_590.123) < 0.001)
+    }
+
+    @Test func judgesByTheProcessThatWroteIt() {
+        #expect(!running().abandoned { _ in .started(self.started.addingTimeInterval(-0.05)) })
+        #expect(running().abandoned { _ in .gone })
+        #expect(running().abandoned { _ in .started(self.started.addingTimeInterval(7200)) })
+        #expect(!running().abandoned { _ in .unknown })
+        // 较旧的引擎不写进程号：照旧当它在运行。
+        #expect(!running(pid: nil).abandoned { _ in .gone })
+        var idle = running()
+        idle.running = false
+        #expect(!idle.abandoned { _ in .gone })
+    }
+
+    @Test func probeFindsLiveProcessesOnly() throws {
+        guard case let .started(date) = Engine.processStart(getpid()) else {
+            Issue.record("this test process should be found")
+            return
+        }
+        #expect(date <= Date() && Date().timeIntervalSince(date) < 3600)
+        let done = Process()
+        done.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try done.run()
+        done.waitUntilExit()
+        #expect(Engine.processStart(done.processIdentifier) == .gone)
+    }
+
+    @Test func readingDropsARunLeftBehind() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "current-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Engine.encoder.encode(running()).write(to: url)
+        #expect(Engine.readCurrent(url, probe: { _ in .gone }) == nil)
+        #expect(Engine.readCurrent(url, probe: { _ in .started(self.started) })?.running == true)
+    }
+}

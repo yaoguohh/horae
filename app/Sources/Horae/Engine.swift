@@ -150,6 +150,23 @@ enum Engine {
         return try? decoder.decode(T.self, from: data)
     }
 
+    /// 读实时进度；被强杀的引擎丢下的（写它的进程已不在）当作没有，和没有这个文件一样。
+    static func readCurrent(_ url: URL = currentURL, probe: (Int32) -> ProcessCheck = processStart) -> Current? {
+        guard let current: Current = read(url) else { return nil }
+        return current.abandoned(probe: probe) ? nil : current
+    }
+
+    /// 进程号 pid 现在那个进程的启动时刻，取内核的 kinfo_proc（sysctl kern.proc.pid）。
+    static func processStart(_ pid: Int32) -> ProcessCheck {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0) == 0 else { return .unknown }
+        guard size > 0 else { return .gone }
+        let start = info.kp_proc.p_un.__p_starttime
+        return .started(Date(timeIntervalSince1970: TimeInterval(start.tv_sec) + TimeInterval(start.tv_usec) / 1_000_000))
+    }
+
     // MARK: CLI
 
     /// 找不到引擎时“安装说明”打开的地方：README 的安装一节。
@@ -444,5 +461,31 @@ enum Engine {
         let base = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config")
         return base.appending(path: "horae/recipes.toml")
+    }
+}
+
+/// 一个进程号现在的情况：没有这个进程、有（带它的启动时刻）、查不了。
+enum ProcessCheck: Equatable {
+    case gone
+    case started(Date)
+    case unknown
+}
+
+extension Current {
+    /// 引擎记的启动时刻是进程里自己取的，比内核记的晚几毫秒；差不到这么多算同一个进程。进程号被复用时，
+    /// 新进程总在原来那个退出之后才起，差得远。和引擎 report.processStartSlack 同一个数。
+    static let processStartSlack: TimeInterval = 2
+
+    /// 这份进度是不是被强杀的引擎丢下的：写它的进程已经不在，或者这个进程号已归了别的进程（启动时刻对不上）。
+    /// 查不了，或较旧的引擎没写进程号时，不下这个结论，照旧当它在运行。
+    func abandoned(probe: (Int32) -> ProcessCheck) -> Bool {
+        guard running, let pid, pid > 0 else { return false }
+        switch probe(pid) {
+        case .unknown: return false
+        case .gone: return true
+        case let .started(date):
+            guard let processStartedAt else { return false }
+            return abs(date.timeIntervalSince(processStartedAt)) > Self.processStartSlack
+        }
     }
 }

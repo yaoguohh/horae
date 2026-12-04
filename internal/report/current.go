@@ -19,6 +19,36 @@ type Current struct {
 	Total     int       `json:"total,omitempty"`
 	StartedAt time.Time `json:"started_at,omitempty"`
 	LastLines []string  `json:"last_lines,omitempty"`
+	// PID、ProcessStartedAt：写这份进度的引擎进程。引擎被强杀时来不及把 Running 清掉，读的一方（app、status）
+	// 据此认出进度是被丢下的（Abandoned）。进程号会被复用，所以还要对上进程启动时刻。
+	PID              int       `json:"pid,omitempty"`
+	ProcessStartedAt time.Time `json:"process_started_at,omitzero"`
+}
+
+// ProcessProbe 查进程号 pid 现在那个进程的启动时刻；没有这个进程时 alive 为 false，查不了时返回 err。
+type ProcessProbe func(pid int) (startedAt time.Time, alive bool, err error)
+
+// processStartSlack：引擎记的启动时刻是进程里自己取的，比内核记的晚几毫秒，ps 又只给到秒；
+// 差不到这么多算同一个进程。进程号被复用时，新进程总在原来那个退出之后才起，差得远。
+const processStartSlack = 2 * time.Second
+
+// Abandoned 判定这份进度是不是被强杀的引擎丢下的：写它的进程已经不在，或者这个进程号已归了别的进程。
+// 查不了，或较旧的引擎没写进程号时，不下这个结论，照旧当它在运行。
+func (c Current) Abandoned(probe ProcessProbe) bool {
+	if !c.Running || c.PID <= 0 {
+		return false
+	}
+	started, alive, err := probe(c.PID)
+	switch {
+	case err != nil:
+		return false
+	case !alive:
+		return true
+	case c.ProcessStartedAt.IsZero():
+		return false
+	}
+	gap := started.Sub(c.ProcessStartedAt)
+	return gap > processStartSlack || gap < -processStartSlack
 }
 
 // WriteCurrent 写实时进度。

@@ -31,7 +31,7 @@
 | 最近结果 | `status`（success / failure / timeout / never）、`last_exit_code`、`last_duration`、`failure_streak`（连续未成功次数） | |
 | 上次成功 | `last_success_at` | 同一轮里的来源共用一个时间戳，引擎在一轮开始时只取一次 now |
 | 下次到期 | `next_due_at`、`due` | 成功态 = 上次成功 + 周期；失败或超时 = 上次尝试 + 周期 |
-| 当前执行 | `running`、`step`、`index`、`total`、`started_at`、`last_lines` | `last_lines` 是输出的最近若干行，首行是命令本身 |
+| 当前执行 | `running`、`step`、`index`、`total`、`started_at`、`last_lines`、`pid`、`process_started_at` | `last_lines` 是输出的最近若干行，首行是命令本身。`pid` 和 `process_started_at` 是写它的引擎进程：引擎被强杀后 `running` 留在 true，这个进程已不在（或进程号已归了别的进程）时当没有在运行 |
 | 最近一次运行 | `finished_at`、各项计数、每步的 `output_tail` | 单独更新一个来源也会刷新它 |
 | 运行日志 | 时间、来源 id、状态、时长、`stderr_tail`、`tolerated`（容忍下来的失败） | 引擎保留 14 天，app 读保留期内的全部文件，不设条数上限 |
 | 排队 | app 本地的 `queued` 集合与它起的 `horae run` 进程 | 只记录用户点过“更新”“重试”的来源（含头部“重试”的那几项）；轮到它或带它的进程结束时移出 |

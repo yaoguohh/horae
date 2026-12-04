@@ -3,6 +3,7 @@ package main
 import (
 	"horae/internal/report"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 )
@@ -20,6 +21,9 @@ type currentWriter struct {
 	path   string
 	logger *slog.Logger
 	now    func() time.Time
+	// pid、processStartedAt：这个引擎进程，写进每一份进度（见 report.Current.Abandoned）。
+	pid              int
+	processStartedAt time.Time
 
 	mu     sync.Mutex
 	cur    report.Current
@@ -27,7 +31,7 @@ type currentWriter struct {
 }
 
 func newCurrentWriter(path string, logger *slog.Logger) *currentWriter {
-	return &currentWriter{path: path, logger: logger, now: time.Now}
+	return &currentWriter{path: path, logger: logger, now: time.Now, pid: os.Getpid(), processStartedAt: engineStartedAt}
 }
 
 // start 在某 step 开始时调用：立即写一条 Running=true 的进度(清掉上一步残留的 LastLine)。
@@ -36,7 +40,10 @@ func newCurrentWriter(path string, logger *slog.Logger) *currentWriter {
 func (c *currentWriter) start(id, label, command string, index, total int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.cur = report.Current{Running: true, Step: id, Label: label, Index: index, Total: total, StartedAt: c.now()}
+	c.cur = report.Current{
+		Running: true, Step: id, Label: label, Index: index, Total: total, StartedAt: c.now(),
+		PID: c.pid, ProcessStartedAt: c.processStartedAt,
+	}
 	if command != "" {
 		c.cur.LastLines = []string{"$ " + command}
 	}

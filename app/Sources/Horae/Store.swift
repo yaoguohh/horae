@@ -96,7 +96,7 @@ final class Store: ObservableObject {
             lastNotifiedFinishedAt = lr.finishedAt
             lastRun = lr
         }
-        current = Engine.read(Engine.currentURL)
+        current = Engine.readCurrent()
         // 任何一处发布后都对一次菜单栏标志；它只在整体状态变了时换帧或播转场。
         markSync = objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.syncMark() }
         refreshStatus()
@@ -149,7 +149,8 @@ final class Store: ObservableObject {
     }
 
     func tick() {
-        let next: Current? = Engine.read(Engine.currentURL)
+        // 被强杀的引擎丢下的进度读成没有：那一轮已经结束，不再一直写“正在更新”。
+        let next = Engine.readCurrent()
         // 一步刚跑完（current 换到下一步或整轮结束）时 state 已经写回，可要另起 status 才读得到。
         // 这时 current 等 status 读完一起发布，那一行直接从“正在更新”换到结果，不会先闪一下旧的状态；
         // 同一步的实时输出照常即时发布。

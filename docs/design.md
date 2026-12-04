@@ -216,7 +216,7 @@ pipx 应用      11-17  已停用    —           —
 
 - 表格只写 state 里实有的事实：上次（成功的是上次成功，未成功的是那次尝试）、结果、用时都取自 `last_*` 字段，下次最早和 `status --json` 同一份算法。通用编排器不解析各更新器输出，不臆造"更新了几个包"这类它无从得知的信息。
 - 用词与时间写法照菜单栏 app 的来源表：今天只写时刻，明天写“明天 16:08”，其余写“12-03”，下次最早后面括出还有多久；用时写“1 分 03 秒”“15 分钟”。同一套说法在 Go（`internal/report/statustext.go`）和 Swift（`Board.swift`、`Util.swift`）各写一份，改一边要改另一边。
-- 表格上方只写两件事实：正在更新（取自 `current.json`）、自动更新暂停到何时（取自 `pause.json`，暂停期间下次最早顺延到暂停结束，无限期暂停写“已暂停”）。不写“全部正常”“2 项需要处理”这类总述，那是 app 头部按优先级挑的。没有来源时只写“还没有来源”。
+- 表格上方只写两件事实：正在更新（取自 `current.json`，写它的引擎进程已不在时不算，见 §10 第 6 条）、自动更新暂停到何时（取自 `pause.json`，暂停期间下次最早顺延到暂停结束，无限期暂停写“已暂停”）。不写“全部正常”“2 项需要处理”这类总述，那是 app 头部按优先级挑的。没有来源时只写“还没有来源”。
 - 列宽按内容算，汉字和全角符号算两列。`--json` 的字段不随文字版变。
 
 `horae run` 跑完打一张表，说法和 `status` 的表一样：
@@ -296,6 +296,7 @@ CLI 用 stdlib `flag` + 手写子命令分发（只有 run、status、config 三
 3. **超时 + 防交互挂起**：每 step `exec.CommandContext(ctx,…)` + `cmd.WaitDelay`；`cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}` 建进程组，超时 `syscall.Kill(-pgid, SIGKILL)` 整组杀（brew/npm 常 fork 孙进程）；`cmd.Stdin = nil`（exec 默认接 /dev/null）防更新器等 y/n 无限挂起；summary 标 `timeout`。
 4. **网络失败不算成功**：拉取失败计入 `last_status` 但不更新 `last_success_at`；下一次检查重试一次，再不成功按 cadence 退避（§9）。
 5. **keep-going**：单个 step 失败不中断整体，全部跑完后聚合 summary。
+6. **被强杀的那一轮不算还在跑**：实时进度 `current.json`（`running`、`step`、`label`、`index`、`total`、`started_at`、`last_lines`）在每一步开始时写，一轮结束时清掉 `running`。引擎被强杀（launchd 的 SIGKILL、断电）时来不及清，所以进度里还记着写它的引擎进程：`pid` 和 `process_started_at`（进程启动时刻，引擎启动时自己取）。读的一方（菜单栏 app、`horae status`）发现这个进程号已经没有进程，或那个进程的启动时刻和记的差出 2 秒以上（进程号被复用了），就当没有在运行；查不了，或较旧的引擎没写这两项时，照旧当它在运行。app 查内核的 `kinfo_proc`（sysctl `kern.proc.pid`），`status` 用 `ps -o lstart=`（只到秒，所以留 2 秒的余量）。下一次检查本来也会清掉它，但后台任务停了时没有下一次检查。
 
 ---
 

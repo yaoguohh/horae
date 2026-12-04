@@ -17,10 +17,15 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
+
+// engineStartedAt：这个进程启动的时刻，写进实时进度，读的一方拿它和 ps 查到的对，认出进程号是否已被复用。
+var engineStartedAt = time.Now()
 
 func main() {
 	if len(os.Args) < 2 {
@@ -253,13 +258,34 @@ func cmdStatus(args []string) int {
 	return 0
 }
 
-// loadCurrent 读实时进度；读不了当作没有在跑，status 不因进度文件坏了而失败。
+// loadCurrent 读实时进度；读不了，或是被强杀的引擎丢下的，都当作没有在跑，status 不因进度文件而失败。
 func loadCurrent() report.Current {
 	c, err := report.ReadCurrent(paths.Current())
-	if err != nil {
+	if err != nil || c.Abandoned(processStart) {
 		return report.Current{}
 	}
 	return c
+}
+
+// processStart 用 ps 查进程号 pid 现在那个进程的启动时刻（ps 只给到秒，按本机时区写，和 time.Local 一致）。
+// ps 退出非 0 又没有输出，是没有这个进程；起不了 ps 时返回 err，不下结论。
+func processStart(pid int) (time.Time, bool, error) {
+	cmd := exec.Command("/bin/ps", "-o", "lstart=", "-p", strconv.Itoa(pid))
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := cmd.Output()
+	text := strings.Join(strings.Fields(string(out)), " ")
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit) && text == "":
+		return time.Time{}, false, nil
+	case err != nil:
+		return time.Time{}, false, fmt.Errorf("ps: %w", err)
+	}
+	started, err := time.ParseInLocation("Mon Jan 2 15:04:05 2006", text, time.Local)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("ps lstart %q: %w", text, err)
+	}
+	return started, true, nil
 }
 
 func printStatusJSON(rec recipe.Recipe, st state.State, now time.Time) int {

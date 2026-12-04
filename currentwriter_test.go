@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -118,5 +119,45 @@ func TestCurrentWriterRingCap(t *testing.T) {
 	}
 	if c.LastLines[0] != "l6" || lastLine(c) != fmt.Sprintf("l%d", total) {
 		t.Errorf("应保留最近 %d 行(l6..l%d), got %v", maxProgressLines, total, c.LastLines)
+	}
+}
+
+// 进度里记下写它的引擎进程：进程号和进程启动时刻，读的一方据此认出被强杀后留下的进度。
+func TestCurrentWriterRecordsTheEngineProcess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "current.json")
+	started := time.Date(2026, 12, 4, 16, 39, 50, 0, time.UTC)
+	cw := &currentWriter{
+		path:             path,
+		logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		now:              func() time.Time { return started.Add(time.Minute) },
+		pid:              4242,
+		processStartedAt: started,
+	}
+	cw.start("brew", "Homebrew", "", 1, 2)
+	if c := readCurrent(t, path); c.PID != 4242 || !c.ProcessStartedAt.Equal(started) {
+		t.Errorf("current.json should name the engine process, got pid %d started %v", c.PID, c.ProcessStartedAt)
+	}
+	if cw := newCurrentWriter(path, nil); cw.pid != os.Getpid() || !cw.processStartedAt.Equal(engineStartedAt) {
+		t.Errorf("newCurrentWriter should take this process: pid %d started %v", cw.pid, cw.processStartedAt)
+	}
+}
+
+// processStart 查得到正在跑的进程（这个测试自己），启动时刻在它开始之前；已经退出的进程查不到。
+func TestProcessStartFindsLiveProcessesOnly(t *testing.T) {
+	started, alive, err := processStart(os.Getpid())
+	if err != nil || !alive || started.After(time.Now()) || time.Since(started) > time.Hour {
+		t.Errorf("this process: started %v, alive %v, err %v", started, alive, err)
+	}
+	// 引擎记下的启动时刻（engineStartedAt）和 ps 查到的要对得上，否则正在跑的引擎会被当成已不在。
+	self := report.Current{Running: true, PID: os.Getpid(), ProcessStartedAt: engineStartedAt}
+	if self.Abandoned(processStart) {
+		t.Errorf("this process's own progress looks abandoned: ps says %v, recorded %v", started, engineStartedAt)
+	}
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, alive, err := processStart(cmd.Process.Pid); err != nil || alive {
+		t.Errorf("an exited process: alive %v, err %v", alive, err)
 	}
 }

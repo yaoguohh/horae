@@ -32,6 +32,10 @@ struct Current: Codable {
     var total: Int?
     var startedAt: Date?
     var lastLines: [String]?
+    /// 写这份进度的引擎进程：进程号和进程启动时刻。引擎被强杀时来不及把 running 清掉，app 据此认出（见 abandoned）。
+    /// 较旧的引擎不写，为 nil。
+    var pid: Int32? = nil
+    var processStartedAt: Date? = nil
 }
 
 struct LastRun: Codable {
