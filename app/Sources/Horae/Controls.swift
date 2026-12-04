@@ -201,18 +201,32 @@ extension View {
 /// 开关：打开是 switchOn 轨道，关着是 faint 轨道配白色圆钮。没有实心蓝。
 struct PaneSwitchStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
+        PaneSwitch(configuration: configuration)
+    }
+}
+
+/// 开关本体：圆钮滑过去，轨道和圆钮同时换色；减弱动态效果时圆钮直接到位，换色照常淡化。
+private struct PaneSwitch: View {
+    let configuration: ToggleStyleConfiguration
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
         let on = configuration.isOn
         Button { configuration.isOn.toggle() } label: {
             Capsule()
                 .fill(on ? Theme.Palette.switchOn : Theme.Palette.faint)
+                .animation(Theme.Motion.toggleTint, value: on)
                 .frame(width: Theme.Metric.switchSize.width, height: Theme.Metric.switchSize.height)
                 .overlay(alignment: on ? .trailing : .leading) {
                     Circle()
                         .fill(on ? Theme.Palette.switchOnKnob : Theme.Palette.switchOffKnob)
+                        .animation(Theme.Motion.toggleTint, value: on)
                         .frame(width: Theme.Metric.knob, height: Theme.Metric.knob)
                         .shadow(Theme.Shadow.knob)
                         .padding(Theme.Metric.knobInset)
                 }
+                // 圆钮的位置由外层的对齐决定，这一层的动画只管位移。
+                .animation(Theme.Motion.knobSlide(reduceMotion: reduceMotion), value: on)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -569,6 +583,11 @@ final class FlyoutModel: ObservableObject {
     }
 
     func close() { open = nil }
+
+    /// 只关这一个菜单：选中后淡出完再关时，别把其间打开的另一个菜单关掉。
+    func close(_ owner: String) {
+        if open?.owner == owner { open = nil }
+    }
 }
 
 /// 点开一个弹出菜单的按钮。按钮外观由调用方的 buttonStyle 决定。
@@ -604,7 +623,9 @@ struct FlyoutLayer: View {
                         .onTapGesture { flyouts.close() }
                     // 对齐参考线的闭包不在主线程隔离里，只捕获值类型。
                     let anchor = open.anchor, placement = open.placement, size = geo.size
-                    FlyoutMenu(items: open.items) { flyouts.close() }
+                    let owner = open.owner
+                    FlyoutMenu(items: open.items) { flyouts.close(owner) }
+                        .id(owner)
                         .alignmentGuide(.leading) { d in -Self.x(anchor, placement, width: d.width, in: size) }
                         .alignmentGuide(.top) { d in -Self.y(anchor, placement, height: d.height, in: size) }
                 }
@@ -630,19 +651,23 @@ struct FlyoutLayer: View {
     }
 }
 
+/// 弹出菜单。打开时立即出现（和系统菜单一样）；选中一项后，那一项的悬停底熄一下、再亮一下，
+/// 然后执行动作、整个菜单淡出。闪和淡出都不是位移，减弱动态效果时照旧。
 private struct FlyoutMenu: View {
     let items: [FlyoutItem]
     let close: () -> Void
+    /// 选中的那一项；选中后菜单不再响应。
+    @State private var chosen: Int?
+    /// 选中项此刻亮不亮。
+    @State private var lit = true
+    @State private var fading = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.menu, style: .continuous)
         let checkable = items.contains { $0.checked != nil }
         VStack(alignment: .leading, spacing: 0) {
             ForEach(items.indices, id: \.self) { i in
-                FlyoutRow(item: items[i], checkable: checkable) {
-                    close()
-                    items[i].action()
-                }
+                FlyoutRow(item: items[i], checkable: checkable, flash: chosen == i ? lit : nil) { choose(i) }
             }
         }
         .padding(Theme.Space.menuPad)
@@ -650,12 +675,31 @@ private struct FlyoutMenu: View {
         .background(shape.fill(Theme.Palette.menu))
         .overlay(shape.stroke(Theme.Palette.edge, lineWidth: Theme.Metric.hairline))
         .shadow(Theme.Shadow.menu)
+        .opacity(fading ? 0 : 1)
+        .allowsHitTesting(chosen == nil)
+    }
+
+    private func choose(_ i: Int) {
+        guard chosen == nil else { return }
+        chosen = i
+        lit = false
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(Theme.Motion.Duration.menuBlink))
+            lit = true
+            try? await Task.sleep(for: .seconds(Theme.Motion.Duration.menuBlink))
+            items[i].action()
+            withAnimation(Theme.Motion.menuFadeOut) { fading = true }
+            try? await Task.sleep(for: .seconds(Theme.Motion.Duration.menuFade))
+            close()
+        }
     }
 }
 
 private struct FlyoutRow: View {
     let item: FlyoutItem
     let checkable: Bool
+    /// 选中后闪的那一下：nil 是没选中，按悬停；否则按它亮或不亮。
+    let flash: Bool?
     let choose: () -> Void
     @State private var hovered = false
 
@@ -672,7 +716,7 @@ private struct FlyoutRow: View {
             .padding(.horizontal, Theme.Space.menuItemPadH)
             // 菜单宽度随最长的一项，各项铺满这个宽度，悬停底一样宽。
             .frame(maxWidth: .infinity, minHeight: Theme.Metric.menuItemHeight, alignment: .leading)
-            .rowBackground(hovered)
+            .rowBackground(flash ?? hovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

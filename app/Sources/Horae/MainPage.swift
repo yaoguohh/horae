@@ -11,11 +11,10 @@ struct MainPage: View {
 
     var body: some View {
         let board = store.board()
-        // 运行时每秒重算一次，已用时间跟着走；其余时候不刷新。
-        if board.running != nil {
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in page(store.board(now: ctx.date)) }
-        } else {
-            page(board)
+        // 运行时每秒重算一次，已用时间跟着走；其余时候停着。运行与否都包在同一个 TimelineView 里，
+        // 各行的身份不变，跑完那一下行尾才接得上过渡（RunShift）。
+        TimelineView(.animation(minimumInterval: 1, paused: board.running == nil)) { ctx in
+            page(board.running == nil ? board : store.board(now: ctx.date))
         }
     }
 
@@ -49,11 +48,15 @@ struct MainPage: View {
         let verdict = board.verdict(at: board.now)
         return HStack(spacing: Theme.Space.column) {
             BrandTile()
+            // 一轮开始或结束时总述交叉淡化；动画只挂在文字上，只换字，不带动高度。
+            let running = board.running != nil
             VStack(alignment: .leading, spacing: Theme.Space.subline) {
                 Text(verdict.title)
                     .font(Theme.Typeface.title)
                     .foregroundStyle(Theme.Palette.ink)
                     .lineLimit(1)
+                    .contentTransition(.opacity)
+                    .animation(Theme.Motion.swapFade, value: running)
                 // 读取中没有补充，标题与标志居中对齐。动作没做成的原因常常一行放不下，补充最多折成两行。
                 if !verdict.subtitle.isEmpty {
                     Text(verdict.subtitle)
@@ -62,6 +65,8 @@ struct MainPage: View {
                         .monospacedDigit()
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
+                        .contentTransition(.opacity)
+                        .animation(Theme.Motion.swapFade, value: running)
                 }
             }
             .truncationMode(.tail)
@@ -152,6 +157,63 @@ private struct EngineMessage: View {
 
 // MARK: - 来源行
 
+/// 行尾在运行开始、结束时的过渡，按开始后过了多久算每一帧（纯函数）。
+/// 跑完且成功：蓝弧先从四分之一顺时针补成整圈（settle），再让整圈和用时淡出、上次与下次最早淡入（swap）。
+/// 跑完未成功（或停用、中断）：不补圈，转圈淡出、结果淡入（swap）。下一项开始：原来的淡出、转圈淡入（appear）。
+/// 淡出、淡入各占一半，前后接上，两套字不叠在同一处。减弱动态效果时不补圈（运行图形本来就是静止的点），
+/// 只淡出淡入。其余切换直接换，没有过渡。
+struct RunShift: Equatable {
+    struct Frame: Equatable {
+        /// 换走的那一套用的蓝弧扫过几分之几圈。
+        var sweep: Double
+        /// 换走的那一套（跑完时是运行，开始时是原来的状态）的不透明度。
+        var outgoing: Double
+        /// 换过来的那一套的不透明度。
+        var incoming: Double
+    }
+
+    let from: SourceKind
+    let start: Date
+    /// 跑完那一刻转圈停在的角度。
+    let angle: Angle
+    /// 成功且没减弱动态效果时先补圈。
+    private let closesRing: Bool
+    /// 交叉淡化用多久。
+    private let fade: TimeInterval
+
+    init?(from: SourceKind, to: SourceKind, reduceMotion: Bool, start: Date) {
+        switch (from, to) {
+        case (.running, .running):
+            return nil
+        case (.running, _):
+            closesRing = to == .success && !reduceMotion
+            fade = Theme.Motion.Duration.swap
+        case (_, .running):
+            closesRing = false
+            fade = Theme.Motion.Duration.appear
+        default:
+            return nil
+        }
+        self.from = from
+        self.start = start
+        angle = StatusGlyph.spinAngle(at: start)
+    }
+
+    var duration: TimeInterval { (closesRing ? Theme.Motion.Duration.settle : 0) + fade }
+
+    func frame(at date: Date) -> Frame {
+        var t = date.timeIntervalSince(start)
+        var sweep = StatusGlyph.runningSweep
+        if closesRing {
+            let settle = Theme.Motion.Duration.settle
+            sweep += (1 - sweep) * Theme.Motion.easeOut(t / settle)
+            t -= settle
+        }
+        let u = t / fade
+        return Frame(sweep: sweep, outgoing: 1 - Theme.Motion.easeIn(2 * u), incoming: Theme.Motion.easeOut(2 * u - 1))
+    }
+}
+
 /// 一个来源一行。成功、尚未运行、停用的行右侧是两列时间；进行中、排队、未成功的行右侧是带图形的状态，
 /// 进行中和未成功多一行说明。悬停时两列时间的位置换成“更新”（未成功是“重试”，停用是“启用”）和“更多”。
 private struct SourceRow: View {
@@ -162,6 +224,9 @@ private struct SourceRow: View {
     @Binding var liveOpen: Bool
     let navigate: (Page) -> Void
     @State private var hovered = false
+    /// 行尾正在过渡（运行开始或结束），过完清掉。
+    @State private var shift: RunShift?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var kind: SourceKind { board.kind(of: source) }
     private var menuOwner: String { "row:\(source.id)" }
@@ -185,7 +250,7 @@ private struct SourceRow: View {
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .help(source.label)
-                    trailing
+                    trailingArea
                         .opacity(hasActions && active ? 0 : 1)
                 }
                 detail
@@ -203,17 +268,46 @@ private struct SourceRow: View {
         }
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
+        .onChange(of: kind) { old, new in
+            guard let next = RunShift(from: old, to: new, reduceMotion: reduceMotion, start: Date()) else {
+                shift = nil
+                return
+            }
+            shift = next
+            Task {
+                try? await Task.sleep(for: .seconds(next.duration))
+                if shift == next { shift = nil }
+            }
+        }
         .scrollStop()
     }
 
     // MARK: 右侧
 
-    @ViewBuilder private var trailing: some View {
+    /// 过渡中两套放在同一处，各按这一帧的不透明度画；第二行不做过渡，跟着状态直接换，行高一次到位。
+    @ViewBuilder private var trailingArea: some View {
+        if let shift {
+            TimelineView(.animation) { ctx in
+                let frame = shift.frame(at: ctx.date)
+                ZStack(alignment: .trailing) {
+                    trailing(shift.from, stopped: RunningGlyph.Stop(angle: shift.angle, sweep: frame.sweep))
+                        .opacity(frame.outgoing)
+                    trailing(kind).opacity(frame.incoming)
+                }
+            }
+        } else {
+            trailing(kind)
+        }
+    }
+
+    /// stopped：跑完正在收尾的那一套，转圈停住、用时取引擎记下的这一次时长。
+    @ViewBuilder private func trailing(_ kind: SourceKind, stopped: RunningGlyph.Stop? = nil) -> some View {
         switch kind {
         case .running:
             // 头部已经写了“正在更新 某某”，行尾只留转圈和已用时间。
+            let elapsed = stopped == nil ? elapsed : Format.duration(source.lastDuration ?? "")
             HStack(spacing: Theme.Space.statusGap) {
-                RunningGlyph()
+                RunningGlyph(stopped: stopped)
                 Text(elapsed)
             }
             .font(Theme.Typeface.captionMedium)

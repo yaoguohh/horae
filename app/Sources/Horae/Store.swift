@@ -48,6 +48,7 @@ final class Store: ObservableObject {
     @Published private(set) var located: [String: String?]?
     // 菜单栏标志的动画帧，只由菜单栏标签观察。
     let markClock = MarkClock()
+    private var markSync: AnyCancellable?
     /// 弹窗开着没有。和 MenuBarExtraAccess 双向绑定：用户开关弹窗时跟着变，置为 true 会打开弹窗。
     @Published var popoverShown = false
     /// 点通知要换到的页面：弹窗出现时（已开着就立刻）换过去，然后清掉。
@@ -56,6 +57,8 @@ final class Store: ObservableObject {
     private var watcher: DirectoryWatcher?
     private var timer: Timer?
     private var lastNotifiedFinishedAt: Date?
+    /// tick 的序号：后起的那次带着更新的 current 和状态发布，先起的结果作废。
+    private var tickSerial = 0
     // 上一次观察到的"正在运行步"id：用于在该步不再是当前运行步时把它移出 queued。
     private var lastRunningStep: String?
     private let notifier = Notifier()
@@ -81,7 +84,8 @@ final class Store: ObservableObject {
             lastRun = lr
         }
         current = Engine.read(Engine.currentURL)
-        markClock.setRunning(current?.running == true)
+        // 任何一处发布后都对一次菜单栏标志；它只在整体状态变了时换帧或播转场。
+        markSync = objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.syncMark() }
         refreshStatus()
         reloadSteps()
         reloadLog()
@@ -101,16 +105,46 @@ final class Store: ObservableObject {
     }
 
     func tick() {
-        current = Engine.read(Engine.currentURL)
-        markClock.setRunning(current?.running == true)
-        reconcileQueue()
+        let next: Current? = Engine.read(Engine.currentURL)
+        // 一步刚跑完（current 换到下一步或整轮结束）时 state 已经写回，可要另起 status 才读得到。
+        // 这时 current 等 status 读完一起发布，那一行直接从“正在更新”换到结果，不会先闪一下旧的状态；
+        // 同一步的实时输出照常即时发布。
+        let ended = Self.stepEnded(from: current, to: next)
+        if !ended { publish(next) }
         if let lr: LastRun = Engine.read(Engine.lastRunURL) {
             handleLastRun(lr)
             // 一轮结束会同时写日志：last-run 换了就重读日志，运行日志与失败输出跟着更新。
             if lr.finishedAt != lastRun?.finishedAt { reloadLog() }
             lastRun = lr
         }
-        refreshStatus()
+        tickSerial += 1
+        let serial = tickSerial
+        Task.detached(priority: .utility) {
+            let result = Engine.runStatus()
+            await MainActor.run {
+                guard serial == self.tickSerial else { return }
+                self.reading.apply(result)
+                if ended { self.publish(next) }
+            }
+        }
+    }
+
+    /// 正在跑的那一步不再是当前运行步：换到了下一步，或整轮结束。
+    nonisolated static func stepEnded(from old: Current?, to new: Current?) -> Bool {
+        guard old?.running == true, let step = old?.step else { return false }
+        return new?.running != true || new?.step != step
+    }
+
+    private func publish(_ next: Current?) {
+        current = next
+        reconcileQueue()
+    }
+
+    /// 菜单栏标志跟着整体状态走。读取中不下结论（overall 暂按空闲），第一次读完再直接画出来，开 app 时不播转场。
+    private func syncMark() {
+        let board = board()
+        guard board.engine != .loading else { return }
+        markClock.show(board.overall)
     }
 
     // popoverOpened：弹窗每次打开时重读状态、配方与日志(用户可能手改了 recipes.toml)，

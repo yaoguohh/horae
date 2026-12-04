@@ -67,8 +67,7 @@ struct SourcesPage: View {
                             // 从“修改周期…”进来时，那一行在这一页上一直标着；刚添加的标一下再淡掉（出现时不动画）。
                             ManagedRow(board: board, source: source,
                                        highlighted: focus == source.id || store.justAdded == source.id, confirming: $confirming)
-                            .animation(store.justAdded == nil ? .easeOut(duration: Theme.Motion.Duration.addedFade) : nil,
-                                       value: store.justAdded)
+                            .animation(store.justAdded == nil ? Theme.Motion.addedFadeOut : nil, value: store.justAdded)
                             .id(source.id)
                         }
                         if shelf.isEmpty {

@@ -256,10 +256,11 @@ enum Theme {
         static let knob = ShadowStyle(color: Palette.knobShadow, radius: 0.75, y: 0.5)
     }
 
-    /// 系统开启“减少动态效果”时，转圈和标志的动画都停下。
-    @MainActor
+    /// 动效的时长与曲线。规矩见设计文档第 9 节“动效”：一次性转场不超过 0.45 秒，出现用 ease-out、消失用 ease-in，
+    /// 不用带回弹的弹簧曲线。
     enum Motion {
-        static var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+        /// 系统开没开“减弱动态效果”。视图里读 accessibilityReduceMotion；不在视图里的（菜单栏标志）读它。
+        @MainActor static var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
         /// 全部时长，单位秒。
         enum Duration {
@@ -275,7 +276,47 @@ enum Theme {
             static let addedHold = 1.2
             /// 那一行的标记淡掉用多久。
             static let addedFade = 0.3
+            /// 开关圆钮滑过去、轨道与圆钮换色。
+            static let toggle = 0.15
+            /// 弹出菜单选中项熄一下、再亮一下，各这么久。系统菜单没有公开的时长，这是对着系统菜单目测的值。
+            static let menuBlink = 0.07
+            /// 弹出菜单选中后淡出。
+            static let menuFade = 0.15
+            /// 跑完且成功时，蓝弧从四分之一补成整圈。
+            static let settle = 0.25
+            /// 行尾、头部总述从运行换到结果的交叉淡化。
+            static let swap = 0.2
+            /// 批量运行里下一项开始时转圈淡入。
+            static let appear = 0.15
         }
+
+        /// 按帧算的过渡用的曲线，x 与结果都在 0...1：出现用 easeOut（先快后慢），消失用 easeIn（先慢后快）。
+        static func easeOut(_ x: Double) -> Double {
+            let t = min(max(x, 0), 1)
+            return 1 - (1 - t) * (1 - t)
+        }
+
+        static func easeIn(_ x: Double) -> Double {
+            let t = min(max(x, 0), 1)
+            return t * t
+        }
+
+        /// 头部总述在一轮开始或结束时交叉淡化；是淡化，减弱动态效果时照常。
+        static var swapFade: Animation { .easeInOut(duration: Duration.swap) }
+
+        /// 开关圆钮的位移；减弱动态效果时直接到位。
+        static func knobSlide(reduceMotion: Bool) -> Animation? {
+            reduceMotion ? nil : .easeOut(duration: Duration.toggle)
+        }
+
+        /// 开关轨道与圆钮换色：淡化，减弱动态效果时照常。
+        static var toggleTint: Animation { .easeOut(duration: Duration.toggle) }
+        /// 弹出菜单选中后淡出。
+        static var menuFadeOut: Animation { .easeIn(duration: Duration.menuFade) }
+        /// 弹出菜单从选中到消失：熄、亮，再淡出。
+        static let menuExit = 2 * Duration.menuBlink + Duration.menuFade
+        /// 刚添加的来源那一行的标记淡掉。
+        static var addedFadeOut: Animation { .easeIn(duration: Duration.addedFade) }
     }
 }
 
