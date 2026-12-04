@@ -20,6 +20,16 @@ struct PresetShelf {
         }
     }
 
+    var isEmpty: Bool { available.isEmpty && missing.isEmpty }
+
+    /// 收成一行时的第二行：“7 项可添加，1 项在这台 Mac 上没找到”。
+    var summary: String {
+        var parts: [String] = []
+        if !available.isEmpty { parts.append("\(available.count) 项可添加") }
+        if !missing.isEmpty { parts.append("\(missing.count) 项在这台 Mac 上没找到") }
+        return parts.joined(separator: "，")
+    }
+
     /// 去掉首尾空白、连续空白压成一个：只是排版不同的同一条命令算相同。
     static func normalized(_ command: String) -> String {
         command.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -28,6 +38,7 @@ struct PresetShelf {
 
 /// 管理来源：从设置进，返回回到设置。已添加的来源有命令预览、周期和开关；下面是可添加的预设，
 /// 这台 Mac 上没找到命令的另列一组；底部可以打开 recipes.toml。移除来源在行的右键菜单里，确认一次后才删。
+/// 来源配好以后这一页主要用来改周期和开关，预设收成一行“从预设添加”，点开在原地展开；没有来源时直接列出。
 struct SourcesPage: View {
     @EnvironmentObject var store: Store
     /// 从来源表的“修改周期…”进来时，滚到并标出的来源。
@@ -35,6 +46,8 @@ struct SourcesPage: View {
     let navigate: (Page) -> Void
     /// 正在确认移除的来源。
     @State private var confirming: String?
+    /// 有来源时，预设是否展开着。
+    @State private var presetsOpen = false
 
     var body: some View {
         let board = store.board()
@@ -45,7 +58,11 @@ struct SourcesPage: View {
             ScrollViewReader { proxy in
                 FittedScroll(maxHeight: Theme.Metric.pageMaxHeight) {
                     VStack(alignment: .leading, spacing: 0) {
-                        SectionLabel(text: board.sources.isEmpty ? "还没有来源，从下面的预设里添加" : "已添加\u{3000}关掉开关后，自动和手动都会跳过")
+                        if board.sources.isEmpty {
+                            EmptyNote(text: EmptyText(fact: "还没有来源", route: "从下面的预设里添加"))
+                        } else {
+                            SectionLabel("已添加", note: "关掉开关后，自动和手动都会跳过")
+                        }
                         ForEach(board.sources) { source in
                             // 从“修改周期…”进来时，那一行在这一页上一直标着；刚添加的标一下再淡掉（出现时不动画）。
                             ManagedRow(board: board, source: source,
@@ -54,20 +71,13 @@ struct SourcesPage: View {
                                        value: store.justAdded)
                             .id(source.id)
                         }
-                        if shelf.available.isEmpty, shelf.missing.isEmpty {
-                            SectionLabel(text: "预设都已添加")
+                        if shelf.isEmpty {
+                            SectionLabel("可添加", note: "预设都已添加")
+                        } else if !board.sources.isEmpty {
+                            PresetDisclosure(summary: shelf.summary, open: $presetsOpen)
                         }
-                        if !shelf.available.isEmpty {
-                            SectionLabel(text: "可添加")
-                            ForEach(shelf.available) { preset in
-                                presetRow(preset, found: true, board: board)
-                            }
-                        }
-                        if !shelf.missing.isEmpty {
-                            SectionLabel(text: "这台 Mac 上没找到")
-                            ForEach(shelf.missing) { preset in
-                                presetRow(preset, found: false, board: board)
-                            }
+                        if board.sources.isEmpty || presetsOpen {
+                            presetSections(shelf, board: board)
                         }
                     }
                     .padding(.top, Theme.Space.scrollTop)
@@ -83,6 +93,10 @@ struct SourcesPage: View {
                     guard let added else { return }
                     DispatchQueue.main.async { proxy.scrollTo(added, anchor: .center) }
                 }
+                // 从空着加上第一个来源时预设留在展开的样子，接着加不用再点开。
+                .onChange(of: board.content) { before, now in
+                    if before == .empty, now == .table { presetsOpen = true }
+                }
             }
             ToolbarFooter {
                 Button { NSWorkspace.shared.open(Engine.recipeURL) } label: {
@@ -90,6 +104,21 @@ struct SourcesPage: View {
                 }
                 .buttonStyle(ToolbarButtonStyle())
                 Spacer(minLength: 0)
+            }
+        }
+    }
+
+    @ViewBuilder private func presetSections(_ shelf: PresetShelf, board: Board) -> some View {
+        if !shelf.available.isEmpty {
+            SectionLabel("可添加")
+            ForEach(shelf.available) { preset in
+                presetRow(preset, found: true, board: board)
+            }
+        }
+        if !shelf.missing.isEmpty {
+            SectionLabel("这台 Mac 上没找到")
+            ForEach(shelf.missing) { preset in
+                presetRow(preset, found: false, board: board)
             }
         }
     }
@@ -155,6 +184,7 @@ private struct ManagedRow: View {
         .contextMenu {
             Button("移除此来源…") { confirming = source.id }
         }
+        .scrollStop()
     }
 
     /// 名称下面一行：确认移除时说会删掉什么；上次修改周期、移除、启停没做成时写原因；平时是命令预览。
@@ -176,17 +206,18 @@ private struct ManagedRow: View {
         }
     }
 
-    /// 周期：常用档位里选；组合周期（如 1h30m）只读，改要去 recipes.toml。
+    /// 周期：常用档位里选；组合周期（如 1h30m）只读，改要去 recipes.toml。各行的下拉按档位里最宽的那个定宽，成一列。
     @ViewBuilder private var cadence: some View {
+        let column = Cadence.choices.map(\.sentence)
         if let text = step?.cadence {
             if let current = Cadence(text) {
                 FlyoutButton(owner: "cadence:\(source.id)", items: { cadenceItems(current) }) {
-                    PillLabel(text: current.sentence)
+                    PillLabel(text: current.sentence, among: column)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ControlButtonStyle(kind: .pill))
                 .help("周期")
             } else {
-                PillLabel(text: text, choosable: false)
+                FixedPill(text: text, among: column)
                     .help("组合周期请在 recipes.toml 里修改")
             }
         }
@@ -235,12 +266,30 @@ private struct PresetRow: View {
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(([preset.label, secondLine] + (secondLine == summary ? [] : [summary])).joined(separator: "\n"))
-            Button(adding ? "添加中" : "添加", action: add)
+            Button(action: add) { SteadyText(adding ? "添加中" : "添加", among: ["添加", "添加中"]) }
                 .buttonStyle(ControlButtonStyle())
                 .disabled(adding)
         }
         .padding(.horizontal, Theme.Space.rowInset)
         .padding(.vertical, Theme.Space.rowVertical)
-        .hoverHighlight()
+        .scrollStop()
+    }
+}
+
+/// 已有来源时，可添加的预设收在这一行里：第二行说还剩多少，点开在原地展开，再点收起。
+private struct PresetDisclosure: View {
+    let summary: String
+    @Binding var open: Bool
+
+    var body: some View {
+        Button { open.toggle() } label: {
+            IconRow(icon: .plus, title: "从预设添加", detail: summary) {
+                (open ? Icon.chevronDown : Icon.chevronRight).view(size: Theme.Metric.rowChevron)
+                    .foregroundStyle(Theme.Palette.faint)
+            }
+        }
+        .buttonStyle(RowButtonStyle())
+        .accessibilityValue(open ? "已展开" : "已收起")
+        .scrollStop()
     }
 }

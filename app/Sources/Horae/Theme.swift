@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Horae 外观的唯一来源：视图里的颜色、字号、圆角、间距、尺寸、阴影、透明度和动效都取自这里，视图里不写字面量，
-/// 换皮只改这个文件。数值以 docs/ui/ledger.html 的 CSS 变量为准。
+/// 换皮只改这个文件。数值以本文件为准，原型 docs/ui/ledger.html 只当示意，两边不再同步。
 /// 外观跟随系统，每个颜色令牌都有浅色和深色两个值。整体是灰白的，彩色只有三处：来源的品牌小图标、进行中的蓝、
 /// 未成功的暗红。按钮、开关和菜单都不用实心蓝。
 enum Theme {
@@ -13,11 +13,12 @@ enum Theme {
         static let ink = Color(light: .black(0.88), dark: .white(0.92))
         /// 次要文字、表头、时间、工具栏图标。
         static let dim = Color(light: .black(0.6), dark: .white(0.64))
-        /// 最弱一级：行尾箭头、排队的虚线环、关着的开关轨道。
-        static let faint = Color(light: .black(0.38), dark: .white(0.38))
+        /// 最弱一级，只给图形不给文字：行尾箭头、排队的虚线环、关着的开关轨道。浅色取 0.45，关着的开关轨道
+        /// 对面板 3.3:1，够界面图形的 3:1。
+        static let faint = Color(light: .black(0.45), dark: .white(0.38))
         /// 分隔线，也是运行图形的底环。
         static let line = Color(light: .black(0.09), dark: .white(0.11))
-        /// 行、工具栏按钮、返回按钮与菜单项的悬停底。
+        /// 悬停或按下时叠上的底：灰色按钮与下拉、行、工具栏按钮、返回按钮、菜单项共用。
         static let hover = Color(light: .black(0.055), dark: .white(0.08))
         /// 灰色按钮与下拉的底。
         static let control = Color(light: .black(0.07), dark: .white(0.11))
@@ -41,41 +42,47 @@ enum Theme {
         static let knobShadow = Color(light: .black(0.3), dark: .black(0.3))
     }
 
-    /// 字号只有 13、12、11 三档。数字一律等宽（monospacedDigit），命令与输出用等宽字体。
+    /// 字号只有 13、12、11 三档。数字一律等宽（monospacedDigit），命令与输出用等宽字体。汉字一律用简体字形，见 nsFont。
     enum Typeface {
         /// 来源名称、菜单项、设置项。
-        static let body = Font.system(size: 13)
+        static let body = Font(nsFont(13))
         /// 头部总述、次级页标题。
-        static let title = Font.system(size: 13, weight: .semibold)
+        static let title = Font(nsFont(13, .semibold))
         /// 灰色按钮。
-        static let control = Font.system(size: 12, weight: .medium)
+        static let control = Font(nsFont(12, .medium))
         /// 底部工具栏的文字按钮、下拉里的值。
-        static let callout = Font.system(size: 12)
+        static let callout = Font(nsFont(12))
         /// 表头、时间、说明。
-        static let caption = Font.system(size: 11)
-        /// 进行中的“正在更新”。
-        static let captionMedium = Font.system(size: 11, weight: .medium)
+        static let caption = Font(nsFont(11))
+        /// 进行中那一行的已用时间。
+        static let captionMedium = Font(nsFont(11, .medium))
         /// 次级页的分组标题。
-        static let section = Font.system(size: 11, weight: .semibold)
+        static let section = Font(nsFont(11, .semibold))
         /// 命令与输出。
-        static let mono = Font.system(size: 11, design: .monospaced)
+        static let mono = Font(nsFont(11, monospaced: true))
         /// 多行输出把 11 号字排成 15 的行高。
         static let monoLineSpacing: CGFloat = 2
+
+        /// 系统字体，汉字先回退到简体中文。app 没有本地化，汉字由系统按首选语言回退：首选日文时
+        /// “全局包更新失”用日文字形、“败”又换一种字体。级联表里先放 zh-Hans 的回退序列，字形就固定成简体。
+        static func nsFont(_ size: CGFloat, _ weight: NSFont.Weight = .regular, monospaced: Bool = false) -> NSFont {
+            let base = monospaced ? NSFont.monospacedSystemFont(ofSize: size, weight: weight) : NSFont.systemFont(ofSize: size, weight: weight)
+            let cascade = CTFontCopyDefaultCascadeListForLanguages(base, ["zh-Hans"] as CFArray) as? [NSFontDescriptor] ?? []
+            return NSFont(descriptor: base.fontDescriptor.addingAttributes([.cascadeList: cascade]), size: size) ?? base
+        }
     }
 
     enum Radius {
         /// 标志方块。
         static let tile: CGFloat = 5
-        /// 灰色按钮与返回按钮。
+        /// 灰色按钮、下拉与返回按钮。
         static let control: CGFloat = 5.5
-        /// 周期与通知的下拉。
-        static let pill: CGFloat = 5
         /// 行的悬停底、工具栏按钮、菜单项。
         static let row: CGFloat = 6
         /// 日志里展开的失败输出。
         static let detail: CGFloat = 7
-        /// 弹出菜单。
-        static let menu: CGFloat = 8
+        /// 弹出菜单：菜单项的圆角加上菜单的内边距，内外两层圆角同心。
+        static let menu: CGFloat = row + Space.menuPad
 
         /// 来源品牌图标模仿 macOS 应用图标，圆角随尺寸等比：18 → 5。
         static func sourceIcon(_ size: CGFloat) -> CGFloat { size * 5 / 18 }
@@ -91,12 +98,10 @@ enum Theme {
         static let rowInset: CGFloat = 8
         /// 列与列之间、图标与文字之间。
         static let column: CGFloat = 8
-        /// 图标列之后的文字缩进：分组标题、分隔线和日志里的输出都从名称的左缘起。
+        /// 图标列之后的文字缩进：分组标题、空着时的两行、分隔线和日志里的输出都从名称的左缘起。
         static var textIndent: CGFloat { rowInset + Metric.iconColumn + column }
-        /// 标题与下面一行补充之间。
-        static let subline: CGFloat = 1
-        /// 名称行与第二行说明之间。
-        static let detailLine: CGFloat = 2
+        /// 名称与下面第二行之间：来源行、管理来源、设置行，以及头部的总述与补充。两行的行因此都高 44。
+        static let subline: CGFloat = 2
         /// 弹窗底边留白。
         static let panelBottom: CGFloat = 6
 
@@ -107,12 +112,10 @@ enum Theme {
         static let columnsBottom: CGFloat = 4
         /// 来源表上下。
         static let listVertical: CGFloat = 4
-        /// 来源行与管理来源的行上下。
+        /// 来源行、管理来源与设置的行上下。
         static let rowVertical: CGFloat = 6
         /// 日志行上下。
         static let logRowVertical: CGFloat = 5
-        /// 设置行上下。
-        static let settingVertical: CGFloat = 7
         /// 行尾状态里图形与文字之间。
         static let statusGap: CGFloat = 5
         /// 第二行说明与行尾箭头之间。
@@ -134,8 +137,6 @@ enum Theme {
         static let toolbarTrailing: CGFloat = 8
         static let toolbarGap: CGFloat = 8
         static let toolbarChevronGap: CGFloat = 4
-        /// 底栏文字按钮的图标左右各留 2，图标列与名称的图标列对齐。
-        static let toolbarIconMargin: CGFloat = 2
 
         /// 次级页标题栏。
         static let subheaderTop: CGFloat = 11
@@ -149,15 +150,18 @@ enum Theme {
         /// 分组标题上下。
         static let sectionTop: CGFloat = 8
         static let sectionBottom: CGFloat = 3
+        /// 列表空着时那两行的上下。
+        static let emptyTop: CGFloat = 12
+        static let emptyBottom: CGFloat = 14
         /// 设置页的分隔线上下。
         static let separatorVertical: CGFloat = 4
         /// 次级页的页脚：上方留白与内边距。
         static let pageFooterTop: CGFloat = 2
         static let pageFooterPadTop: CGFloat = 7
         static let pageFooterPadBottom: CGFloat = 2
-        /// 小图标在 18 宽的图标列里居中时左右各留的空。
+        /// 图标在 18 宽的图标列里居中时左右各留的空：日志的 16 品牌图标，设置行与底栏的 15 线条图标。
         static let smallIconMargin: CGFloat = 1
-        static let settingIconMargin: CGFloat = 1.5
+        static let lineIconMargin: CGFloat = 1.5
 
         /// 日志里展开的失败输出：下方留白、内边距、说明与输出之间、输出与按钮之间、按钮之间。
         static let detailBottom: CGFloat = 6
@@ -166,6 +170,8 @@ enum Theme {
         static let detailOutputTop: CGFloat = 6
         static let detailOutputBottom: CGFloat = 8
         static let detailActionsGap: CGFloat = 6
+        /// 输出里原来的换行之间（段内折行的行距是 Typeface.monoLineSpacing）。
+        static let outputParagraph: CGFloat = 4
 
         /// 灰色按钮的左右内边距。
         static let buttonPadH: CGFloat = 9
@@ -192,9 +198,12 @@ enum Theme {
         static let nextColumn: CGFloat = 76
         /// 日志行的时间列。
         static let logTimeColumn: CGFloat = 38
-        /// 来源表最多显示的高度，超出时表内滚动；次级页的滚动区同理。
+        /// 来源表最多显示的高度，超出时表内滚动，停在离它最近的行底；次级页的滚动区同理。
         static let listMaxHeight: CGFloat = 330
         static let pageMaxHeight: CGFloat = 430
+        /// 滚动区只在上限上下这么远找行底来停：相邻两个行底最多隔着一个两行的行（44）和一个分组标题（24），
+        /// 离上限最近的行底总在 44 以内。
+        static let scrollSnap: CGFloat = 44
 
         /// 来源品牌图标：来源表与管理来源 18，日志 16。
         static let sourceIcon: CGFloat = 18
@@ -210,11 +219,11 @@ enum Theme {
         static let glyph: CGFloat = 14
         static let badDot: CGFloat = 6
 
-        /// 灰色按钮与方形图标按钮高 22，底栏按钮高 26，下拉高 20。
+        /// 灰色按钮、方形图标按钮与下拉高 22，底栏按钮高 26。
         static let button: CGFloat = 22
         static let toolbarButton: CGFloat = 26
-        static let pill: CGFloat = 20
-        /// 图标：按钮里 14，工具栏 15，设置行 15，下拉 12，设置行尾箭头 12，说明行尾与下拉箭头 10。
+        /// 图标：按钮里 14，底栏 15（左侧文字按钮与右侧日志、设置一样大），设置行 15，下拉 12，
+        /// 设置行尾箭头 12，说明行尾与下拉箭头 10。
         static let buttonIcon: CGFloat = 14
         static let toolIcon: CGFloat = 15
         static let settingIcon: CGFloat = 15
@@ -240,8 +249,6 @@ enum Theme {
         static let inactiveIcon = 0.5
         /// 暂不可用的按钮。
         static let disabled = 0.4
-        /// 灰色按钮悬停时整体压暗到 94%。
-        static let hoverDim = 0.94
     }
 
     enum Shadow {

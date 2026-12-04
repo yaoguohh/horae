@@ -11,8 +11,18 @@ struct FormatTests {
     @Test func goDurationsReadAsChinese() {
         #expect(Format.duration("48s") == "48 秒")
         #expect(Format.duration("2m31s") == "2 分 31 秒")
+        #expect(Format.duration("15m0s") == "15 分钟")
+        #expect(Format.duration("1h0m0s") == "1 小时")
         #expect(Format.duration("1h2m3s") == "1 小时 02 分")
         #expect(Format.duration("soon") == "soon")
+    }
+
+    // 整分钟单独写“15 分”读着不像时长；行尾的时长和“15 分钟后被终止”用同一种写法。
+    @Test func wholeMinutesReadAsMinutes() {
+        #expect(Format.seconds(900) == "15 分钟")
+        #expect(Format.seconds(63) == "1 分 03 秒")
+        #expect(Format.seconds(3600) == "1 小时")
+        #expect(Format.seconds(0) == "0 秒")
     }
 
     @Test func columnWritesTodayAsClockOnly() {
@@ -43,5 +53,14 @@ struct CadenceTests {
 
     @Test func absurdlyLongCadencesAreNotChoosable() {
         #expect(Cadence("99999999999999999w") == nil)
+    }
+}
+
+struct OutputTests {
+    // 按真换行分段（\n、\r\n，以及进度条常用的 \r），空行不单列；行首的缩进照留。
+    @Test func splitsOnRealLineBreaksAndSkipsBlankLines() {
+        #expect(Output.paragraphs("a\n\nb\r\nc\n  \n") == ["a", "b", "c"])
+        #expect(Output.paragraphs("50%\r100%\n  indented") == ["50%", "100%", "  indented"])
+        #expect(Output.paragraphs("") == [])
     }
 }

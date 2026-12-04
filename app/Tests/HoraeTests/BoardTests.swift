@@ -18,12 +18,12 @@ func logEntry(_ id: String, status: String = "success", minutesAgo: Double = 30)
 
 func makeBoard(
     engine: EngineState = .ready, sources: [Source] = [], current: Current? = nil, queued: Set<String> = [],
-    paused: Bool = false, lastRun: LastRun? = nil, log: [LogEntry] = [], runAllPending: Bool = false,
-    problems: [ActionTarget: ActionFailure] = [:]
+    paused: Bool = false, pausedUntil: Date? = nil, lastRun: LastRun? = nil, log: [LogEntry] = [],
+    runAllPending: Bool = false, problems: [ActionTarget: ActionFailure] = [:]
 ) -> Board {
     Board(
         now: fixedNow, engine: engine, sources: sources, current: current, queued: queued, paused: paused,
-        pausedUntil: nil, lastRun: lastRun, steps: [:], log: log, runAllPending: runAllPending, problems: problems
+        pausedUntil: pausedUntil, lastRun: lastRun, steps: [:], log: log, runAllPending: runAllPending, problems: problems
     )
 }
 
@@ -245,11 +245,52 @@ struct FailureReasonTests {
         #expect(entry.reasonHelp == "退出码 126")
     }
 
+    // 说明行按列的写法：今天的失败时刻只写时刻；头部补充是句子，照旧写“今天”。
     @Test func singleFailureNamesItsTime() {
         let b = makeBoard(sources: [source("a", status: "failure")],
                           log: [logEntry("a", status: "failure", minutesAgo: 30), logEntry("a", minutesAgo: 600)])
-        #expect(b.failureLine(of: b.sources[0]) == "退出码 1 · 今天 13:30 · 最早 15:00 自动重试")
+        #expect(b.failureLine(of: b.sources[0]) == FailureLine(reason: "退出码 1", when: "13:30", retry: "最早 15:00 自动重试"))
+        #expect(b.failureLine(of: b.sources[0]).text == "退出码 1 · 13:30 · 最早 15:00 自动重试")
         #expect(b.verdict(at: fixedNow).subtitle == "退出码 1，今天 13:30")
+    }
+
+    // 重试时刻是判断要不要自己处理的依据，单独成段；“最早”和“明天”之间不留空格。
+    @Test func retryTomorrowIsItsOwnSegment() {
+        var s = source("a", status: "timeout")
+        s.lastDuration = "15m0s"
+        s.nextDueAt = fixedNow.addingTimeInterval(86400)
+        let b = makeBoard(sources: [s], log: [logEntry("a", status: "timeout", minutesAgo: 47)])
+        #expect(b.failureLine(of: s) == FailureLine(reason: "15 分钟后被终止", when: "13:13", retry: "最早明天 14:00 自动重试"))
+    }
+
+    // 放不下时按段整段省略，不在段中间截：先省掉时刻（头部补充和日志里都有），原因和重试时刻留下。
+    @Test func aNarrowLineDropsTheTimeWhole() {
+        let line = FailureLine(reason: "1 小时 02 分后被终止", when: "10:43", retry: "最早明天 11:45 自动重试")
+        #expect(line.text == "1 小时 02 分后被终止 · 10:43 · 最早明天 11:45 自动重试")
+        #expect(line.narrower == FailureLine(reason: "1 小时 02 分后被终止", when: nil, retry: "最早明天 11:45 自动重试"))
+        #expect(line.narrower.text == "1 小时 02 分后被终止 · 最早明天 11:45 自动重试")
+        // 连续次数和时刻占同一段，一样先省。
+        let streak = FailureLine(reason: "找不到命令", when: "连续 3 次", retry: nil)
+        #expect(streak.narrower.text == "找不到命令")
+    }
+
+    @Test func retryWhileDueOrPausedIsStillItsOwnSegment() {
+        let due = source("a", status: "failure", due: true)
+        #expect(makeBoard(sources: [due]).failureLine(of: due) == FailureLine(reason: "退出码 1", when: nil, retry: "下次检查时自动重试"))
+        let paused = makeBoard(sources: [due], paused: true)
+        #expect(paused.failureLine(of: due) == FailureLine(reason: "退出码 1", when: nil, retry: "恢复自动更新后重试"))
+        let off = source("b", status: "failure", enabled: false)
+        #expect(makeBoard(sources: [off]).failureLine(of: off) == FailureLine(reason: "退出码 1", when: nil, retry: nil))
+    }
+
+    @Test func timeoutsSayHowLongTheyRan() {
+        var s = source("a", status: "timeout")
+        s.lastDuration = "15m0s"
+        #expect(makeBoard(sources: [s]).reason(for: s) == "15 分钟后被终止")
+        let hour = LogEntry(time: fixedNow, source: "a", status: "timeout", exitCode: -1, duration: "1h0m0s", detail: "")
+        #expect(hour.reasonText == "1 小时后被终止")
+        let longer = LogEntry(time: fixedNow, source: "a", status: "timeout", exitCode: -1, duration: "1h2m3s", detail: "")
+        #expect(longer.reasonText == "1 小时 02 分后被终止")
     }
 
     // 连续两次以上未成功时写次数，具体时刻留在日志里；数到一次成功或日志的头为止。
@@ -259,7 +300,7 @@ struct FailureReasonTests {
                    logEntry("a", status: "failure", minutesAgo: 2000)]
         let b = makeBoard(sources: [failing("a", exit: 127)], log: log)
         #expect(b.failureStreak(of: "a") == 2)
-        #expect(b.failureLine(of: b.sources[0]) == "找不到命令 · 连续 2 次 · 最早 15:00 自动重试")
+        #expect(b.failureLine(of: b.sources[0]).text == "找不到命令 · 连续 2 次 · 最早 15:00 自动重试")
         #expect(b.verdict(at: fixedNow).subtitle == "找不到命令，连续 2 次")
         #expect(b.verdict(at: fixedNow).hint == "退出码 127")
     }
@@ -269,6 +310,35 @@ struct FailureReasonTests {
         let failure = ActionFailure(action: "重试", reason: "获取锁失败: busy")
         let b = makeBoard(sources: [failing("a", exit: 127)], problems: [.header: failure])
         #expect(b.verdict(at: fixedNow).hint == nil)
+    }
+}
+
+struct LogEmptyTests {
+    @Test func noRecordsSaysWhereTheyWillAppear() {
+        #expect(makeBoard().logEmpty(onlyUnsuccessful: false) == EmptyText(fact: "近 14 天没有运行记录", route: "每次更新后按天列在这里"))
+        #expect(makeBoard().logEmpty(onlyUnsuccessful: true) == EmptyText(fact: "近 14 天没有运行记录", route: "每次更新后按天列在这里"))
+    }
+
+    @Test func onlyUnsuccessfulCountsTheRunsThatWorked() {
+        let b = makeBoard(log: [logEntry("a"), logEntry("b")])
+        #expect(b.logEmpty(onlyUnsuccessful: true) == EmptyText(fact: "近 14 天没有未成功的记录", route: "2 次运行都成功了"))
+        #expect(b.logEmpty(onlyUnsuccessful: false) == nil)
+    }
+
+    @Test func anyUnsuccessfulRecordIsListed() {
+        let b = makeBoard(log: [logEntry("a"), logEntry("b", status: "timeout")])
+        #expect(b.logEmpty(onlyUnsuccessful: true) == nil)
+    }
+}
+
+struct PauseNoteTests {
+    // 暂停到的时刻可能以汉字开头（“明天”），也可能以数字开头（“12-06”），空格按相邻的字决定。
+    @Test func pauseUntilAdjoinsTheDate() {
+        let tomorrow = Calendar.current.startOfDay(for: fixedNow.addingTimeInterval(86400))
+        #expect(makeBoard(paused: true, pausedUntil: tomorrow).pauseNote == "已暂停至明天 00:00")
+        let later = fixedNow.addingTimeInterval(3 * 86400)
+        #expect(makeBoard(paused: true, pausedUntil: later).pauseNote == "已暂停至 12-06")
+        #expect(makeBoard(paused: true).pauseNote == "已暂停")
     }
 }
 

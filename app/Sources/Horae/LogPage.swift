@@ -25,18 +25,17 @@ struct LogPage: View {
                 Button { NSWorkspace.shared.open(Engine.logDir) } label: {
                     Icon.folder.view(size: Theme.Metric.buttonIcon)
                 }
-                .buttonStyle(ControlButtonStyle(square: true))
+                .buttonStyle(ControlButtonStyle(kind: .square))
                 .help("打开日志文件夹")
             }
             ScrollViewReader { proxy in
                 FittedScroll(maxHeight: Theme.Metric.pageMaxHeight) {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if entries.isEmpty {
-                            let days = Engine.logRetentionDays
-                            SectionLabel(text: onlyUnsuccessful ? "近 \(days) 天没有未成功的记录" : "近 \(days) 天没有运行记录")
+                        if let empty = board.logEmpty(onlyUnsuccessful: onlyUnsuccessful) {
+                            EmptyNote(text: empty)
                         }
                         ForEach(Self.days(entries, now: board.now), id: \.title) { day in
-                            SectionLabel(text: day.title)
+                            SectionLabel(day.title)
                             ForEach(day.entries) { entry in
                                 LogRow(entry: entry, label: board.label(for: entry.source), open: entry.id == open) {
                                     expandedByUser = true
@@ -85,6 +84,7 @@ struct LogPage: View {
 }
 
 /// 一条记录：品牌图标、时刻、名称，右侧是时长；未成功的右侧是小红点、“失败”或“超时”和时长，整行可点开。
+/// 时长一列上下同为次要色，红色只给小红点和那两个字。
 private struct LogRow: View {
     let entry: LogEntry
     let label: String
@@ -97,7 +97,7 @@ private struct LogRow: View {
                 .buttonStyle(RowButtonStyle())
                 .accessibilityHint(open ? "收起输出" : "展开输出")
         } else {
-            content.hoverHighlight()
+            content
         }
     }
 
@@ -124,18 +124,22 @@ private struct LogRow: View {
         }
         .padding(.horizontal, Theme.Space.rowInset)
         .padding(.vertical, Theme.Space.logRowVertical)
+        .scrollStop()
     }
 
     @ViewBuilder private var outcome: some View {
-        let duration = Format.duration(entry.duration)
+        let duration = Text(Format.duration(entry.duration)).foregroundStyle(Theme.Palette.dim)
         if entry.isUnsuccessful {
-            HStack(spacing: Theme.Space.statusGap) {
-                BadDot()
-                Text("\(entry.outcomeWord)\u{3000}\(duration)")
+            HStack(spacing: Theme.Space.column) {
+                HStack(spacing: Theme.Space.statusGap) {
+                    BadDot()
+                    Text(entry.outcomeWord)
+                }
+                .foregroundStyle(Theme.Palette.bad)
+                duration
             }
-            .foregroundStyle(Theme.Palette.bad)
         } else {
-            Text(duration).foregroundStyle(Theme.Palette.dim)
+            duration
         }
     }
 }
@@ -158,20 +162,23 @@ private struct LogDetail: View {
                 .foregroundStyle(Theme.Palette.dim)
                 .monospacedDigit()
                 .help(entry.reasonHelp ?? "")
-            Text(output.isEmpty ? "这次没有捕获到输出" : output)
-                .font(output.isEmpty ? Theme.Typeface.caption : Theme.Typeface.mono)
-                .lineSpacing(Theme.Typeface.monoLineSpacing)
-                .foregroundStyle(output.isEmpty ? Theme.Palette.dim : Theme.Palette.ink)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, Theme.Space.detailOutputTop)
-                .padding(.bottom, Theme.Space.detailOutputBottom)
+            Group {
+                if output.isEmpty {
+                    Text("这次没有捕获到输出")
+                        .font(Theme.Typeface.caption)
+                        .foregroundStyle(Theme.Palette.dim)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    OutputText(text: output).foregroundStyle(Theme.Palette.ink)
+                }
+            }
+            .padding(.top, Theme.Space.detailOutputTop)
+            .padding(.bottom, Theme.Space.detailOutputBottom)
             HStack(spacing: Theme.Space.detailActionsGap) {
                 Button("重试") { store.run(entry.source, action: "重试") }
                     .disabled(!canRetry)
                     .help(retryHelp)
-                Button(copied ? "已拷贝" : "拷贝输出") { copy(output) }
+                Button { copy(output) } label: { SteadyText(copied ? "已拷贝" : "拷贝输出", among: ["拷贝输出", "已拷贝"]) }
                     .disabled(output.isEmpty)
                 if let problem = board.problem(.source(entry.source)) {
                     Text(problem)
@@ -192,6 +199,7 @@ private struct LogDetail: View {
         .padding(.leading, Theme.Space.textIndent)
         .padding(.trailing, Theme.Space.rowInset)
         .padding(.bottom, Theme.Space.detailBottom)
+        .scrollStop()
     }
 
     /// 来源还在配方里、启用着、没有在跑或排队时才能重试（停用的来源手动更新也会被跳过）。

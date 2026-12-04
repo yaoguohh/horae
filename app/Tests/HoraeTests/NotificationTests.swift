@@ -81,7 +81,7 @@ struct RunNoticeTextTests {
         let n = RunNotice(lastRun([stepReport("brew", label: "Homebrew"),
                                    stepReport("npm", "timeout", label: "npm 全局包", duration: "15m0s")]),
                           policy: .everyRound)
-        #expect(n?.body == "Homebrew 成功 · 48 秒\nnpm 全局包超时 · 15 分")
+        #expect(n?.body == "Homebrew 成功 · 48 秒\nnpm 全局包超时 · 15 分钟")
     }
 }
 

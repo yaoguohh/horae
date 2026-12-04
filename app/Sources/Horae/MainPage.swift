@@ -34,8 +34,10 @@ struct MainPage: View {
                     .padding(.vertical, Theme.Space.listVertical)
                     .padding(.horizontal, Theme.Space.listInset)
                 }
-            case let .unreadable(message), let .unusable(message):
-                EngineMessage(text: message)
+            case let .unreadable(message):
+                EngineMessage(text: message, quoted: true)
+            case let .unusable(message):
+                EngineMessage(text: message, quoted: false)
             case .loading, .missing, .empty:
                 EmptyView()
             }
@@ -51,15 +53,17 @@ struct MainPage: View {
                 Text(verdict.title)
                     .font(Theme.Typeface.title)
                     .foregroundStyle(Theme.Palette.ink)
-                // 读取中没有补充，标题与标志居中对齐。
+                    .lineLimit(1)
+                // 读取中没有补充，标题与标志居中对齐。动作没做成的原因常常一行放不下，补充最多折成两行。
                 if !verdict.subtitle.isEmpty {
                     Text(verdict.subtitle)
                         .font(Theme.Typeface.caption)
                         .foregroundStyle(Theme.Palette.dim)
                         .monospacedDigit()
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
             .help([verdict.title, verdict.subtitle, verdict.hint].compactMap { $0 }.joined(separator: "\n"))
@@ -117,19 +121,25 @@ struct MainPage: View {
     }
 }
 
-/// 引擎读不出来源或无法使用时的原因：等宽、可选中，和运行日志里展开的失败输出同一种底，左缘对齐头部文字。
+/// 引擎读不出来源或无法使用时的原因，和运行日志里展开的失败输出同一种底，左缘对齐头部文字。
+/// quoted 是引擎的原话（读取来源失败），用等宽字原样给出、可选中；否则是 app 自己的话，用常规字体。
 private struct EngineMessage: View {
     let text: String
+    let quoted: Bool
 
     var body: some View {
-        Text(text)
-            .font(Theme.Typeface.mono)
-            .lineSpacing(Theme.Typeface.monoLineSpacing)
-            .foregroundStyle(Theme.Palette.ink)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, Theme.Space.detailPadV)
+        Group {
+            if quoted {
+                OutputText(text: text)
+            } else {
+                Text(text)
+                    .font(Theme.Typeface.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .foregroundStyle(Theme.Palette.ink)
+        .padding(.vertical, Theme.Space.detailPadV)
             .padding(.horizontal, Theme.Space.detailPadH)
             .background(
                 RoundedRectangle(cornerRadius: Theme.Radius.detail, style: .continuous).fill(Theme.Palette.badTint)
@@ -166,7 +176,7 @@ private struct SourceRow: View {
         let active = hovered || flyouts.isOpen(menuOwner)
         HStack(alignment: twoLine ? .top : .center, spacing: Theme.Space.column) {
             SourceIconView(id: source.id, active: source.enabled)
-            VStack(alignment: .leading, spacing: Theme.Space.detailLine) {
+            VStack(alignment: .leading, spacing: Theme.Space.subline) {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.column) {
                     Text(source.label)
                         .font(Theme.Typeface.body)
@@ -193,6 +203,7 @@ private struct SourceRow: View {
         }
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
+        .scrollStop()
     }
 
     // MARK: 右侧
@@ -200,14 +211,17 @@ private struct SourceRow: View {
     @ViewBuilder private var trailing: some View {
         switch kind {
         case .running:
+            // 头部已经写了“正在更新 某某”，行尾只留转圈和已用时间。
             HStack(spacing: Theme.Space.statusGap) {
                 RunningGlyph()
-                Text("正在更新\u{3000}\(elapsed)")
+                Text(elapsed)
             }
             .font(Theme.Typeface.captionMedium)
             .foregroundStyle(Theme.Palette.accent)
             .monospacedDigit()
             .fixedSize()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Format.adjoin("正在更新，已用", elapsed))
         case .queued:
             HStack(spacing: Theme.Space.statusGap) {
                 QueuedGlyph()
@@ -277,10 +291,16 @@ private struct SourceRow: View {
         case .running:
             let lines = board.running?.lastLines ?? []
             Button { liveOpen.toggle() } label: {
-                DetailLine(
-                    text: liveOpen ? lines.joined(separator: "\n") : lines.last ?? "",
-                    open: liveOpen, mono: true
-                )
+                DetailLine(open: liveOpen) {
+                    if liveOpen {
+                        OutputText(text: lines.joined(separator: "\n"), selectable: false)
+                    } else {
+                        Text(lines.last ?? "")
+                            .font(Theme.Typeface.mono)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
             }
             .buttonStyle(.plain)
             .help(liveOpen ? "收起实时输出" : "展开实时输出")
@@ -288,7 +308,7 @@ private struct SourceRow: View {
             Button {
                 navigate(.log(focus: board.failedEntry(of: source.id)?.id))
             } label: {
-                DetailLine(text: board.failureLine(of: source), open: false, mono: false)
+                DetailLine(open: false) { FailureText(line: board.failureLine(of: source)) }
             }
             .buttonStyle(.plain)
             .help([board.reasonHelp(for: source), "查看输出"].compactMap { $0 }.joined(separator: "\n"))
@@ -309,7 +329,7 @@ private struct SourceRow: View {
                 FlyoutButton(owner: menuOwner, items: menuItems) {
                     Icon.more.view(size: Theme.Metric.buttonIcon)
                 }
-                .buttonStyle(ControlButtonStyle(square: true))
+                .buttonStyle(ControlButtonStyle(kind: .square))
                 .help("更多")
             }
         }
@@ -327,26 +347,43 @@ private struct SourceRow: View {
     }
 }
 
-/// 名称下面那一行说明：灰色小字，右端一个箭头。展开时显示全部行。
-private struct DetailLine: View {
-    let text: String
+/// 名称下面那一行说明：灰色小字，右端一个箭头，展开时箭头朝下。
+private struct DetailLine<Content: View>: View {
     let open: Bool
-    let mono: Bool
+    @ViewBuilder let content: Content
 
     var body: some View {
         HStack(alignment: open ? .top : .center, spacing: Theme.Space.detailGap) {
-            Text(text)
-                .font(mono ? Theme.Typeface.mono : Theme.Typeface.caption)
+            content
                 .monospacedDigit()
-                .lineLimit(open ? nil : 1)
-                .truncationMode(.tail)
-                .fixedSize(horizontal: false, vertical: open)
                 .frame(maxWidth: .infinity, alignment: .leading)
             (open ? Icon.chevronDown : Icon.chevronRight).view(size: Theme.Metric.smallChevron)
                 .foregroundStyle(Theme.Palette.faint)
         }
         .foregroundStyle(Theme.Palette.dim)
         .contentShape(Rectangle())
+    }
+}
+
+/// 未成功行的说明（规则见 FailureLine）：放得下就全写；放不下时整段省掉时刻，原因和重试时刻留下；
+/// 仍放不下时只截原因，重试时刻那一段不截。
+private struct FailureText: View {
+    let line: FailureLine
+
+    var body: some View {
+        let narrower = line.narrower
+        ViewThatFits(in: .horizontal) {
+            Text(line.text).lineLimit(1)
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(narrower.reason)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let retry = narrower.retry {
+                    Text(FailureLine.separator + retry).fixedSize()
+                }
+            }
+        }
+        .font(Theme.Typeface.caption)
     }
 }
 

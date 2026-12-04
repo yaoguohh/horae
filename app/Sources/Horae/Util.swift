@@ -74,24 +74,18 @@ enum Format {
         relativeDay(date, now: now) ?? date.formatted(monthDayStyle)
     }
 
-    /// 秒数的中文写法：“48 秒”“1 分 03 秒”“15 分”“1 小时 02 分”。
+    /// 秒数的中文写法：“48 秒”“1 分 03 秒”“15 分钟”“1 小时”“1 小时 02 分”。整分钟单独写“15 分”读着不像时长，
+    /// 写成“15 分钟”；带了秒或小时的，“分”已经说得清。
     static func seconds(_ total: Int) -> String {
         let h = total / 3600, m = total % 3600 / 60, s = total % 60
         if h > 0 { return m > 0 ? "\(h) 小时 \(String(format: "%02d", m)) 分" : "\(h) 小时" }
-        if m > 0 { return s > 0 ? "\(m) 分 \(String(format: "%02d", s)) 秒" : "\(m) 分" }
+        if m > 0 { return s > 0 ? "\(m) 分 \(String(format: "%02d", s)) 秒" : "\(m) 分钟" }
         return "\(s) 秒"
     }
 
-    /// 句子里的时长：整分钟写“15 分钟”，整小时写“1 小时”，其余同 duration。用在“15 分钟后被终止”。
-    static func span(_ go: String) -> String {
-        guard let total = goSeconds(go) else { return go }
-        if total > 0, total % 3600 == 0 { return "\(total / 3600) 小时" }
-        if total > 0, total < 3600, total % 60 == 0 { return "\(total / 60) 分钟" }
-        return seconds(total)
-    }
-
     /// 把两段文字接起来：拉丁字母或数字与汉字相邻时中间留一个空格（“Homebrew 更新失败”），
-    /// 两边都是汉字时直接相连（“npm 全局包更新失败”）。
+    /// 两边都是汉字时直接相连（“npm 全局包更新失败”“最早明天 09:12”）。名称、时刻、时长、文件名这类
+    /// 首尾的字随值变的插值，和汉字相接时都经过这里；整数计数总以数字开头结尾，直接写空格。
     static func adjoin(_ head: String, _ tail: String) -> String {
         guard let a = head.unicodeScalars.last, let b = tail.unicodeScalars.first else { return head + tail }
         let isHan = { (c: Unicode.Scalar) in c.properties.isIdeographic }
@@ -123,6 +117,14 @@ enum Format {
             rest = rest.dropFirst(unit.0.count)
         }
         return go.isEmpty ? nil : Int(total.rounded())
+    }
+}
+
+// Output：命令输出的排法。
+enum Output {
+    /// 按真换行分段：\n、\r\n，以及进度条用来覆盖同一行的 \r。空行不单列（段距已经隔开），行首缩进照留。
+    static func paragraphs(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.allSatisfy(\.isWhitespace) }
     }
 }
 

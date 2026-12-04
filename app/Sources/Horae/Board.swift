@@ -101,6 +101,28 @@ struct FailedRun {
     var output: String
 }
 
+/// 未成功的行下面那一行，三段：原因、时刻（或连续次数）、自动重试的最早时刻。放不下时按段整段省略，
+/// 不在段中间截：截成“1…”的半个时刻没有信息量。先省时刻，头部补充和日志里都有它；原因和重试时刻留下，
+/// 判断要不要自己处理全靠重试时刻。省掉时刻仍放不下时，才截原因。
+struct FailureLine: Equatable {
+    var reason: String
+    var when: String?
+    var retry: String?
+
+    static let separator = " · "
+
+    var text: String { [reason, when, retry].compactMap { $0 }.joined(separator: Self.separator) }
+
+    /// 全写放不下时退到的写法：整段省掉时刻。
+    var narrower: FailureLine { FailureLine(reason: reason, when: nil, retry: retry) }
+}
+
+/// 列表空着时的两行：一句事实，一句去路。
+struct EmptyText: Equatable {
+    var fact: String
+    var route: String
+}
+
 struct Verdict {
     var title: String
     var subtitle: String
@@ -271,7 +293,12 @@ struct Board {
 
     /// 失败写退出码的说法，超时写运行了多久后被终止。
     func reason(for s: Source) -> String {
-        s.status == "timeout" ? "\(Format.span(s.lastDuration ?? ""))后被终止" : Self.exitText(s.lastExitCode)
+        s.status == "timeout" ? Self.terminated(after: s.lastDuration ?? "") : Self.exitText(s.lastExitCode)
+    }
+
+    /// 超时的说法：“15 分钟后被终止”。
+    static func terminated(after duration: String) -> String {
+        Format.adjoin(Format.duration(duration), "后被终止")
     }
 
     /// 原因里没写出退出码时，悬停提示补上它。
@@ -298,11 +325,12 @@ struct Board {
         return count
     }
 
-    /// 未成功的那一次：连续两次以上写“连续 N 次”，具体时刻留在日志里；否则写那次运行的时刻。
-    func failureWhen(of s: Source) -> String? {
+    /// 未成功的那一次：连续两次以上写“连续 N 次”，具体时刻留在日志里；否则写那次运行的时刻，
+    /// 按 written 的写法（句子里写“今天 13:30”，说明行和列一样只写“13:30”）。
+    func failureWhen(of s: Source, written: (Date) -> String) -> String? {
         let streak = failureStreak(of: s.id)
         if streak >= 2 { return "连续 \(streak) 次" }
-        return failedRun(of: s).at.map { Format.prose($0, now: now) }
+        return failedRun(of: s).at.map(written)
     }
 
     /// 最近那次未成功运行：last-run.json 里有这一步就取它，否则取运行日志里最新的一条未成功记录。
@@ -317,16 +345,15 @@ struct Board {
     }
 
     /// 未成功的行下面那一行：原因、时刻或连续次数、自动重试的最早时刻。失败按周期退避，所以重试时刻必须写出来。
-    func failureLine(of s: Source) -> String {
-        var parts = [reason(for: s)]
-        if let when = failureWhen(of: s) { parts.append(when) }
-        switch earliest(of: s) {
-        case .due: parts.append("下次检查时自动重试")
-        case .pausedIndefinitely: parts.append("恢复自动更新后重试")
-        case let .at(date, _): parts.append("最早 \(Format.column(date, now: now)) 自动重试")
-        case .disabled, .unknown: break
+    /// 时刻按列的写法（第 5 节第 8 条），和同一行的两列一致。
+    func failureLine(of s: Source) -> FailureLine {
+        let retry: String? = switch earliest(of: s) {
+        case .due: "下次检查时自动重试"
+        case .pausedIndefinitely: "恢复自动更新后重试"
+        case let .at(date, _): Format.adjoin(Format.adjoin("最早", Format.column(date, now: now)), "自动重试")
+        case .disabled, .unknown: nil
         }
-        return parts.joined(separator: " · ")
+        return FailureLine(reason: reason(for: s), when: failureWhen(of: s) { Format.column($0, now: now) }, retry: retry)
     }
 
     // MARK: 最近一轮
@@ -385,13 +412,13 @@ struct Board {
         if let cur = running {
             var parts: [String] = []
             if let i = cur.index, let n = cur.total { parts.append("第 \(i)/\(n) 项") }
-            if let start = cur.startedAt { parts.append("已用 \(Format.elapsed(from: start, to: time))") }
+            if let start = cur.startedAt { parts.append(Format.adjoin("已用", Format.elapsed(from: start, to: time))) }
             if !bad.isEmpty { parts.append("\(bad.count) 项未成功") }
             let name = cur.label ?? label(for: cur.step ?? "")
             return Verdict(title: Format.adjoin("正在更新", name), subtitle: parts.joined(separator: "，"))
         }
         if bad.count == 1, let s = bad.first {
-            let when = failureWhen(of: s).map { "，" + $0 } ?? ""
+            let when = failureWhen(of: s) { Format.prose($0, now: now) }.map { "，" + $0 } ?? ""
             return Verdict(title: Format.adjoin(s.label, "更新\(s.outcomeWord)"), subtitle: reason(for: s) + when,
                            hint: reasonHelp(for: s))
         }
@@ -399,7 +426,7 @@ struct Board {
             return Verdict(title: "\(bad.count) 项需要处理", subtitle: bad.map { Format.adjoin($0.label, $0.outcomeWord) }.joined(separator: "、"))
         }
         if paused {
-            let resume = pausedUntil.map { "\(Format.prose($0, now: now)) 恢复" } ?? "不会自动恢复"
+            let resume = pausedUntil.map { Format.adjoin(Format.prose($0, now: now), "恢复") } ?? "不会自动恢复"
             return Verdict(title: "自动更新已暂停", subtitle: "\(resume)，手动更新不受影响")
         }
         if sources.allSatisfy({ $0.status == "never" }) {
@@ -409,7 +436,7 @@ struct Board {
             // 跑过，但最近一轮已经随日志过了保留期。
             return Verdict(title: "全部正常", subtitle: "近 \(Engine.logRetentionDays) 天没有运行记录")
         }
-        let when = "最近一次运行 \(Format.column(round.finishedAt, now: now))"
+        let when = Format.adjoin("最近一次运行", Format.column(round.finishedAt, now: now))
         let back = recovered(in: round)
         if !back.isEmpty {
             return Verdict(title: "全部正常", subtitle: "\(Self.recoveredPhrase(back.map(label(for:))))，\(when)")
@@ -426,10 +453,18 @@ struct Board {
 
     /// 底栏左侧在暂停时写明暂停到何时。
     var pauseNote: String {
-        pausedUntil.map { "已暂停至\(Format.prose($0, now: now))" } ?? "已暂停"
+        pausedUntil.map { Format.adjoin("已暂停至", Format.prose($0, now: now)) } ?? "已暂停"
     }
 
     // MARK: 日志
+
+    /// 运行日志没有可列的记录时的两行；有记录可列时为 nil。onlyUnsuccessful 是打开着“只看未成功”。
+    func logEmpty(onlyUnsuccessful: Bool) -> EmptyText? {
+        let days = Engine.logRetentionDays
+        if log.isEmpty { return EmptyText(fact: "近 \(days) 天没有运行记录", route: "每次更新后按天列在这里") }
+        guard onlyUnsuccessful, !log.contains(where: \.isUnsuccessful) else { return nil }
+        return EmptyText(fact: "近 \(days) 天没有未成功的记录", route: "\(log.count) 次运行都成功了")
+    }
 
     /// 这个来源最近一条未成功的记录。
     func failedEntry(of id: String) -> LogEntry? { log.first { $0.source == id && $0.isUnsuccessful } }
@@ -459,7 +494,7 @@ extension LogEntry {
 
     /// 展开的输出上方那一句：失败写退出码的说法，超时写运行了多久后被终止。
     var reasonText: String {
-        status == "timeout" ? "\(Format.span(duration))后被终止" : Board.exitText(exitCode)
+        status == "timeout" ? Board.terminated(after: duration) : Board.exitText(exitCode)
     }
 
     /// 说法里没写出退出码时，悬停提示补上它。

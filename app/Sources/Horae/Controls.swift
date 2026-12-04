@@ -6,11 +6,20 @@ import SwiftUI
 
 // MARK: - 按钮
 
-/// 灰色按钮：高 22、control 底，悬停或按下时整体压暗。selected 是打开着的切换（淡蓝底、蓝字），
-/// square 是 22 见方的图标按钮。
+/// 灰色按钮：高 22、control 底，悬停或按下时叠一层 hover 底，和行、菜单项同一种反馈。
+/// selected 是打开着的切换（淡蓝底、蓝字）。
 struct ControlButtonStyle: ButtonStyle {
+    enum Kind {
+        /// 文字按钮：写的是动作，12 号中等字重。
+        case text
+        /// 22 见方的图标按钮。
+        case square
+        /// 下拉：写的是当前的值，12 号常规字重，内容见 PillLabel。
+        case pill
+    }
+
+    var kind: Kind = .text
     var selected = false
-    var square = false
 
     func makeBody(configuration: Configuration) -> some View {
         ControlButton(configuration: configuration, style: self)
@@ -25,18 +34,58 @@ private struct ControlButton: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-        let dimmed = isEnabled && (hovered || configuration.isPressed)
         configuration.label
-            .font(Theme.Typeface.control)
+            .font(style.kind == .pill ? Theme.Typeface.callout : Theme.Typeface.control)
+            .monospacedDigit()
             .lineLimit(1)
             .foregroundStyle(style.selected ? Theme.Palette.accent : Theme.Palette.ink)
-            .padding(.horizontal, style.square ? 0 : Theme.Space.buttonPadH)
-            .frame(width: style.square ? Theme.Metric.button : nil, height: Theme.Metric.button)
+            .padding(.leading, leading)
+            .padding(.trailing, trailing)
+            .frame(width: style.kind == .square ? Theme.Metric.button : nil, height: Theme.Metric.button)
+            .hoverBackground(isEnabled && (hovered || configuration.isPressed), in: shape)
             .background(shape.fill(style.selected ? Theme.Palette.accentTint : Theme.Palette.control))
             .contentShape(shape)
-            .colorMultiply(Color(white: dimmed ? Theme.Opacity.hoverDim : 1))
+            .fixedSize()
             .opacity(isEnabled ? 1 : Theme.Opacity.disabled)
             .onHover { hovered = $0 }
+    }
+
+    private var leading: CGFloat {
+        switch style.kind {
+        case .text: Theme.Space.buttonPadH
+        case .square: 0
+        case .pill: Theme.Space.pillLeading
+        }
+    }
+
+    private var trailing: CGFloat {
+        switch style.kind {
+        case .text: Theme.Space.buttonPadH
+        case .square: 0
+        case .pill: Theme.Space.pillTrailing
+        }
+    }
+}
+
+/// 会在几种文字之间换的标签（“添加”和“添加中”、各档周期）：按 among 里最宽的那种占位，换字时宽度不跳。
+struct SteadyText: View {
+    let text: String
+    let among: [String]
+    var alignment: Alignment
+
+    init(_ text: String, among: [String], alignment: Alignment = .center) {
+        self.text = text
+        self.among = among
+        self.alignment = alignment
+    }
+
+    var body: some View {
+        ZStack(alignment: alignment) {
+            ForEach(among.indices, id: \.self) { i in
+                Text(among[i]).hidden().accessibilityHidden(true)
+            }
+            Text(text)
+        }
     }
 }
 
@@ -61,7 +110,7 @@ private struct IconButton: View {
         configuration.label
             .foregroundStyle(hovered ? Theme.Palette.ink : style.idle)
             .frame(width: style.size, height: style.size)
-            .background(shape.fill(hovered || configuration.isPressed ? Theme.Palette.hover : .clear))
+            .hoverBackground(hovered || configuration.isPressed, in: shape)
             .contentShape(shape)
             .onHover { hovered = $0 }
     }
@@ -87,13 +136,13 @@ private struct ToolbarButton: View {
             .padding(.leading, Theme.Space.toolbarLeading)
             .padding(.trailing, Theme.Space.toolbarTrailing)
             .frame(height: Theme.Metric.toolbarButton)
-            .background(shape.fill(hovered || configuration.isPressed ? Theme.Palette.hover : .clear))
+            .hoverBackground(hovered || configuration.isPressed, in: shape)
             .contentShape(shape)
             .onHover { hovered = $0 }
     }
 }
 
-/// 底栏文字按钮的内容：图标占一个图标列，文字落在名称的左缘上，可带一个下拉箭头。
+/// 底栏文字按钮的内容：图标占一个图标列，和右侧日志、设置的图标一样大，文字落在名称的左缘上，可带一个下拉箭头。
 struct ToolbarLabel: View {
     let icon: Icon
     let text: String
@@ -102,9 +151,9 @@ struct ToolbarLabel: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.toolbarGap) {
-            icon.view(size: Theme.Metric.buttonIcon)
+            icon.view(size: Theme.Metric.toolIcon)
                 .foregroundStyle(iconColor)
-                .padding(.horizontal, Theme.Space.toolbarIconMargin)
+                .padding(.horizontal, Theme.Space.lineIconMargin)
             HStack(spacing: Theme.Space.toolbarChevronGap) {
                 Text(text)
                 if chevron {
@@ -116,6 +165,7 @@ struct ToolbarLabel: View {
 }
 
 /// 整行可点的按钮：设置页的“管理来源”、日志里未成功的条目。悬停时出现行的 hover 底。
+/// 只有点了有反应的行才有悬停底：日志里成功的条目、预设行（只有“添加”能点）没有。
 struct RowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         RowButton(configuration: configuration)
@@ -124,37 +174,25 @@ struct RowButtonStyle: ButtonStyle {
 
 private struct RowButton: View {
     let configuration: ButtonStyleConfiguration
-
-    var body: some View {
-        configuration.label.hoverHighlight(pressed: configuration.isPressed)
-    }
-}
-
-/// 悬停时出现行的 hover 底。
-private struct HoverHighlight: ViewModifier {
-    let pressed: Bool
     @State private var hovered = false
 
-    func body(content: Content) -> some View {
-        content
+    var body: some View {
+        configuration.label
             .contentShape(Rectangle())
-            .rowBackground(hovered || pressed)
+            .rowBackground(hovered || configuration.isPressed)
             .onHover { hovered = $0 }
     }
 }
 
 extension View {
-    /// 悬停时出现行的 hover 底：不可点的行也有，和可点的行一致。
-    func hoverHighlight(pressed: Bool = false) -> some View {
-        modifier(HoverHighlight(pressed: pressed))
+    /// 悬停或按下时铺一层 hover 底。按钮、下拉、工具栏按钮、行和菜单项都用它，形状各自给。
+    func hoverBackground(_ active: Bool, in shape: some Shape) -> some View {
+        background(shape.fill(active ? Theme.Palette.hover : .clear))
     }
 
     /// 行的悬停底。
     func rowBackground(_ active: Bool) -> some View {
-        background(
-            RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
-                .fill(active ? Theme.Palette.hover : .clear)
-        )
+        hoverBackground(active, in: RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))
     }
 }
 
@@ -184,48 +222,93 @@ struct PaneSwitchStyle: ToggleStyle {
     }
 }
 
-/// 下拉的外观：control 底上一个值，右侧上下箭头。不可选时（例如组合周期）不画箭头。
+/// 下拉的内容：值靠左，上下箭头靠右；底、高度与悬停由 ControlButtonStyle(kind: .pill) 给，和按钮一样。
+/// 同一列里每行一个下拉时（管理来源的周期），among 是各行可能出现的值，按最宽的那个定宽，整列对齐。
 struct PillLabel: View {
     let text: String
-    var choosable = true
+    var among: [String] = []
 
     var body: some View {
         HStack(spacing: Theme.Space.pillGap) {
-            Text(text)
-            if choosable {
-                Icon.updown.view(size: Theme.Metric.pillIcon).foregroundStyle(Theme.Palette.dim)
-            }
+            SteadyText(text, among: among, alignment: .leading)
+            Icon.updown.view(size: Theme.Metric.pillIcon).foregroundStyle(Theme.Palette.dim)
         }
-        .font(Theme.Typeface.callout)
-        .foregroundStyle(Theme.Palette.ink)
-        .monospacedDigit()
-        .lineLimit(1)
-        .padding(.leading, Theme.Space.pillLeading)
-        .padding(.trailing, choosable ? Theme.Space.pillTrailing : Theme.Space.pillLeading)
-        .frame(height: Theme.Metric.pill)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.pill, style: .continuous).fill(Theme.Palette.control))
-        .fixedSize()
+    }
+}
+
+/// 只读的值（组合周期）：和下拉同一种底、高度与宽度，不画箭头，没有悬停。
+struct FixedPill: View {
+    let text: String
+    var among: [String] = []
+
+    var body: some View {
+        SteadyText(text, among: among, alignment: .leading)
+            .font(Theme.Typeface.callout)
+            .foregroundStyle(Theme.Palette.ink)
+            .monospacedDigit()
+            .lineLimit(1)
+            .padding(.leading, Theme.Space.pillLeading)
+            // 箭头的位置空着，和同一列的下拉一样宽。
+            .padding(.trailing, Theme.Space.pillGap + Theme.Metric.pillIcon + Theme.Space.pillTrailing)
+            .frame(height: Theme.Metric.button)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Theme.Palette.control))
+            .fixedSize()
+    }
+}
+
+/// 图标列里一个线条图标、名称与一行说明、右侧一个控件的行：设置页的各行，管理来源里的“从预设添加”。
+struct IconRow<Trailing: View>: View {
+    let icon: Icon
+    let title: String
+    let detail: String
+    @ViewBuilder let trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: Theme.Space.column) {
+            icon.view(size: Theme.Metric.settingIcon)
+                .foregroundStyle(Theme.Palette.dim)
+                .padding(.horizontal, Theme.Space.lineIconMargin)
+            VStack(alignment: .leading, spacing: Theme.Space.subline) {
+                Text(title)
+                    .font(Theme.Typeface.body)
+                    .foregroundStyle(Theme.Palette.ink)
+                Text(detail)
+                    .font(Theme.Typeface.caption)
+                    .foregroundStyle(Theme.Palette.dim)
+                    .monospacedDigit()
+            }
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            trailing
+        }
+        .padding(.horizontal, Theme.Space.rowInset)
+        .padding(.vertical, Theme.Space.rowVertical)
     }
 }
 
 // MARK: - 来源品牌图标
 
 /// 来源的品牌小图标（SourceIcon，按 id 关键字映射）。已停用的来源与这台 Mac 上没找到命令的预设去色并压淡。
+/// 每个图标一圈 0.5 的内描边：白底（Hermes）在浅色面板、黑底（Codex）在深色面板上本来没有边；
+/// 彩色底上几乎看不见。所有图标一样，不为个别开特例。
 struct SourceIconView: View {
     let id: String
     var size: CGFloat = Theme.Metric.sourceIcon
     var active = true
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.sourceIcon(size), style: .continuous)
         Group {
             if let image = SourceIcon.image(for: id) {
                 Image(nsImage: image).resizable().interpolation(.high)
+                    .overlay { shape.strokeBorder(Theme.Palette.line, lineWidth: Theme.Metric.hairline) }
             } else {
                 Color.clear
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sourceIcon(size), style: .continuous))
+        .clipShape(shape)
         .saturation(active ? 1 : 0)
         .opacity(active ? 1 : Theme.Opacity.inactiveIcon)
         .accessibilityHidden(true)
@@ -274,20 +357,87 @@ extension SubpageHeader where Extra == EmptyView {
     }
 }
 
-/// 次级页里的分组标题，落在名称的左缘上。
+/// 次级页里的分组标题，落在名称的左缘上。note 是跟在标题后面的一句说明，常规字重，和标题分开两层。
 struct SectionLabel: View {
-    let text: String
+    let title: String
+    var note: String?
+
+    init(_ title: String, note: String? = nil) {
+        self.title = title
+        self.note = note
+    }
 
     var body: some View {
-        Text(text)
-            .font(Theme.Typeface.section)
-            .foregroundStyle(Theme.Palette.dim)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, Theme.Space.sectionTop)
-            .padding(.bottom, Theme.Space.sectionBottom)
-            .padding(.leading, Theme.Space.textIndent)
-            .padding(.trailing, Theme.Space.rowInset)
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.column) {
+            Text(title)
+                .font(Theme.Typeface.section)
+                .fixedSize()
+            if let note {
+                Text(note)
+                    .font(Theme.Typeface.caption)
+                    .truncationMode(.tail)
+            }
+        }
+        .foregroundStyle(Theme.Palette.dim)
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, Theme.Space.sectionTop)
+        .padding(.bottom, Theme.Space.sectionBottom)
+        .padding(.leading, Theme.Space.textIndent)
+        .padding(.trailing, Theme.Space.rowInset)
+    }
+}
+
+/// 列表空着时的两行，落在名称的左缘上：13 号正文色写事实，11 号次要色写去路。不借分组标题的样式，
+/// 免得读成“标题下面的内容丢了”。每行一句，不靠折行。
+struct EmptyNote: View {
+    let text: EmptyText
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.subline) {
+            Text(text.fact)
+                .font(Theme.Typeface.body)
+                .foregroundStyle(Theme.Palette.ink)
+            Text(text.route)
+                .font(Theme.Typeface.caption)
+                .foregroundStyle(Theme.Palette.dim)
+                .monospacedDigit()
+        }
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, Theme.Space.emptyTop)
+        .padding(.bottom, Theme.Space.emptyBottom)
+        .padding(.leading, Theme.Space.textIndent)
+        .padding(.trailing, Theme.Space.rowInset)
+    }
+}
+
+/// 命令输出与引擎原话：等宽字，按真换行分段，段距 4，段内折行仍是 15 的行高，看得出哪里是原来的换行。
+/// 颜色由调用方给。selectable 时可选中文字（逐段）；放在按钮里时不开，免得点按变成选字。
+struct OutputText: View {
+    let text: String
+    var selectable = true
+
+    var body: some View {
+        let paragraphs = Output.paragraphs(text)
+        VStack(alignment: .leading, spacing: Theme.Space.outputParagraph) {
+            ForEach(paragraphs.indices, id: \.self) { i in
+                Text(paragraphs[i]).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(Theme.Typeface.mono)
+        .lineSpacing(Theme.Typeface.monoLineSpacing)
+        .modifier(Selectable(on: selectable))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct Selectable: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        if on { content.textSelection(.enabled) } else { content }
     }
 }
 
@@ -326,16 +476,59 @@ struct PageFooter<Content: View>: View {
     }
 }
 
-/// 高度随内容、到 maxHeight 为止的滚动区：内容不满时弹窗跟着变矮，超出时区内滚动。
+/// 高度随内容的滚动区：内容不满时弹窗跟着变矮；超出 maxHeight 时停在离它最近的行底，区内滚动，
+/// 打开时闪一下滚动条，说明下面还有。行用 scrollStop() 报出自己的底边；分组标题不报，不会停在标题下面。
 struct FittedScroll<Content: View>: View {
     let maxHeight: CGFloat
     @ViewBuilder let content: Content
+    @State private var contentHeight: CGFloat = 0
+    @State private var stops: [CGFloat] = []
 
     var body: some View {
-        ScrollView(.vertical) { content }
-            .scrollIndicators(.automatic)
-            .frame(maxHeight: maxHeight)
-            .fixedSize(horizontal: false, vertical: true)
+        ScrollView(.vertical) {
+            content
+                .coordinateSpace(.named(ScrollStops.space))
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                .onPreferenceChange(ScrollStops.self) { stops = $0 }
+        }
+        .scrollIndicators(.automatic)
+        .scrollIndicatorsFlash(onAppear: true)
+        .frame(maxHeight: contentHeight > 0
+            ? ScrollFit.height(content: contentHeight, stops: stops, limit: maxHeight, range: Theme.Metric.scrollSnap)
+            : maxHeight)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// 滚动区可见的高度。上限只是个大概：切在哪全凭余数时，最后一行常被切成半截，所以停到离上限最近的行底，
+/// 只在上限上下 range 以内找；附近没有行底（一块很高的内容跨过上限）时照上限截。
+enum ScrollFit {
+    static func height(content: CGFloat, stops: [CGFloat], limit: CGFloat, range: CGFloat) -> CGFloat {
+        guard content > limit else { return content }
+        let near = stops.filter { abs($0 - limit) <= range }
+        // 一样近时取上限以内的那个。
+        return near.min { (abs($0 - limit), $0) < (abs($1 - limit), $1) } ?? limit
+    }
+}
+
+/// 滚动内容里各行的底边，在内容自己的坐标里。
+private struct ScrollStops: PreferenceKey {
+    static let space = "fittedScroll"
+    static let defaultValue: [CGFloat] = []
+
+    static func reduce(value: inout [CGFloat], nextValue: () -> [CGFloat]) {
+        value += nextValue()
+    }
+}
+
+extension View {
+    /// 这一行的底边是 FittedScroll 可以停的地方。
+    func scrollStop() -> some View {
+        background {
+            GeometryReader { geo in
+                Color.clear.preference(key: ScrollStops.self, value: [geo.frame(in: .named(ScrollStops.space)).maxY])
+            }
+        }
     }
 }
 
@@ -479,10 +672,7 @@ private struct FlyoutRow: View {
             .padding(.horizontal, Theme.Space.menuItemPadH)
             // 菜单宽度随最长的一项，各项铺满这个宽度，悬停底一样宽。
             .frame(maxWidth: .infinity, minHeight: Theme.Metric.menuItemHeight, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
-                    .fill(hovered ? Theme.Palette.hover : .clear)
-            )
+            .rowBackground(hovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -57,37 +57,49 @@ struct GlyphView: View {
 /// 两根立柱加一道横梁。菜单栏里有四种状态，只靠形状区分：空闲是完整的 H；运行时横梁变成一串移动的点；
 /// 需要处理时右柱变成叹号；已暂停只剩两根立柱。弹窗里的标志固定用空闲态，不随状态变。
 enum HMark {
-    static func geometry(_ state: OverallState, phase: Double = 0, weight: CGFloat = 2) -> GlyphGeometry {
+    /// half 是立柱中心离中线的距离，几何上是 3.5；菜单栏图按像素吸附时略有不同，见 stemHalfSpan。
+    static func geometry(_ state: OverallState, phase: Double = 0, weight: CGFloat = 2, half: CGFloat = 3.5) -> GlyphGeometry {
+        let left = 8 - half, right = 8 + half
         var p = Path()
-        p.addLines([CGPoint(x: 4.5, y: 3), CGPoint(x: 4.5, y: 13)])
-        p.addLines([CGPoint(x: 11.5, y: 3), CGPoint(x: 11.5, y: state == .attention ? 9 : 13)])
+        p.addLines([CGPoint(x: left, y: 3), CGPoint(x: left, y: 13)])
+        p.addLines([CGPoint(x: right, y: 3), CGPoint(x: right, y: state == .attention ? 9 : 13)])
         if state == .idle || state == .attention {
-            p.addLines([CGPoint(x: 4.5, y: 8), CGPoint(x: 11.5, y: 8)])
+            p.addLines([CGPoint(x: left, y: 8), CGPoint(x: right, y: 8)])
         }
         var fill = Path()
         if state == .running {
             // 横梁上每隔 3.5 格一个点，phase 从 0 到 1 时整串点向右走一格；点的直径等于线宽。
             let step: CGFloat = 3.5
-            var x = 4.5 + step * CGFloat(phase - phase.rounded(.down))
-            while x <= 11.5 {
+            var x = left + step * CGFloat(phase - phase.rounded(.down))
+            while x <= right {
                 fill.addEllipse(in: CGRect(x: x - weight / 2, y: 8 - weight / 2, width: weight, height: weight))
                 x += step
             }
         }
         if state == .attention {
-            fill.addEllipse(in: CGRect(x: 11.5 - 1.15, y: 12.6 - 1.15, width: 2.3, height: 2.3))
+            fill.addEllipse(in: CGRect(x: right - 1.15, y: 12.6 - 1.15, width: 2.3, height: 2.3))
         }
         return GlyphGeometry(strokes: [.init(path: p, width: weight)], fill: fill)
+    }
+
+    /// 立柱中心离中线的距离，16 格单位。几何上是 3.5；pixels 是每格多少个设备像素，往外吸到立柱两边都落在
+    /// 像素边上，标志仍居中。2x 下本来就落在像素边上，不变；1x 下吸到 4，立柱不再糊成三列半透明的像素。
+    static func stemHalfSpan(weight: CGFloat, pixels: CGFloat) -> CGFloat {
+        let leftEdge = (8 - 3.5) * pixels - weight * pixels / 2
+        return 8 - (leftEdge.rounded(.down) + weight * pixels / 2) / pixels
     }
 
     /// 菜单栏用的模板图：黑色加透明定义形状，由系统着色。
     @MainActor
     static func menuBarImage(_ state: OverallState, phase: Double = 0) -> NSImage {
         let size = Theme.Metric.menuBarMark
-        let geometry = geometry(state, phase: phase)
+        // 系统按屏幕的倍率各画一次；每次按这一次的设备像素吸附立柱。
         let image = NSImage(size: NSSize(width: size, height: size), flipped: true) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let scale = size / GlyphGeometry.grid
+            let device = ctx.userSpaceToDeviceSpaceTransform
+            let pixels = hypot(device.a, device.b) * scale
+            let geometry = geometry(state, phase: phase, half: stemHalfSpan(weight: 2, pixels: pixels))
             ctx.scaleBy(x: scale, y: scale)
             ctx.setStrokeColor(NSColor.black.cgColor)
             ctx.setFillColor(NSColor.black.cgColor)
@@ -208,7 +220,7 @@ struct Spinning<Content: View>: View {
 /// 控件图标：16 格、1.5 线宽、圆头，几何照抄原型 shared.js 的 ICONS。
 enum Icon {
     case chevronRight, chevronLeft, chevronDown, updown, more, folder, external
-    case pause, play, log, gear, stack, bell, power, download, check
+    case pause, play, log, gear, stack, bell, power, download, check, plus
 
     var geometry: GlyphGeometry {
         switch self {
@@ -298,6 +310,11 @@ enum Icon {
             }
         case .check:
             GlyphGeometry { $0.addLines([CGPoint(x: 3.5, y: 8.5), CGPoint(x: 6.5, y: 11.5), CGPoint(x: 12.5, y: 4.5)]) }
+        case .plus:
+            GlyphGeometry {
+                $0.addLines([CGPoint(x: 8, y: 3), CGPoint(x: 8, y: 13)])
+                $0.addLines([CGPoint(x: 3, y: 8), CGPoint(x: 13, y: 8)])
+            }
         }
     }
 

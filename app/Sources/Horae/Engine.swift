@@ -272,7 +272,7 @@ enum Engine {
             try data.write(to: url, options: .atomic)
             return .success(())
         } catch {
-            return .failure(.unexpected("无法写入 \(url.lastPathComponent)：\(systemReason(error))"))
+            return .failure(.unexpected("\(Format.adjoin("无法写入", url.lastPathComponent))：\(systemReason(error))"))
         }
     }
 

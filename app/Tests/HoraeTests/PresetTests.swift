@@ -47,6 +47,18 @@ struct PresetShelfTests {
         #expect(shelf.missing.isEmpty)
     }
 
+    // 已有来源时预设收成一行，第二行说还剩多少：可添加的、这台 Mac 上没找到的分开数。
+    @Test func summaryCountsWhatIsLeft() {
+        let located: [String: String?] = ["a": "/bin/a", "b": "/bin/b", "c": nil]
+        let both = PresetShelf(presets: [preset("a"), preset("b"), preset("c")], sourceIDs: [], steps: [], located: located)
+        #expect(both.summary == "2 项可添加，1 项在这台 Mac 上没找到")
+        let onlyMissing = PresetShelf(presets: [preset("a"), preset("c")], sourceIDs: ["a"], steps: [], located: located)
+        #expect(onlyMissing.summary == "1 项在这台 Mac 上没找到")
+        let none = PresetShelf(presets: [preset("a")], sourceIDs: ["a"], steps: [], located: located)
+        #expect(none.isEmpty)
+        #expect(!both.isEmpty)
+    }
+
     @Test func missingPresetNamesItsCommand() {
         let p = preset("cargo-install-update", which: ["cargo-install-update", "$HOME/.cargo/bin/cargo-install-update"])
         #expect(p.missingNote == "找不到 cargo-install-update")
