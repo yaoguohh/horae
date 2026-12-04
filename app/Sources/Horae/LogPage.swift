@@ -20,14 +20,7 @@ struct LogPage: View {
         let open = expandedByUser ? expanded : focus ?? board.log.first(where: \.isUnsuccessful)?.id
         VStack(spacing: 0) {
             SubpageHeader(title: "运行日志", back: back) {
-                Button("只看未成功") { onlyUnsuccessful.toggle() }
-                    .buttonStyle(ControlButtonStyle(selected: onlyUnsuccessful))
-                    .accessibilityAddTraits(onlyUnsuccessful ? .isSelected : [])
-                Button { NSWorkspace.shared.open(Engine.logDir) } label: {
-                    Icon.folder.view(size: Theme.Metric.buttonIcon)
-                }
-                .buttonStyle(ControlButtonStyle(kind: .square))
-                .help("打开日志文件夹")
+                LogFilterButtons(onlyUnsuccessful: $onlyUnsuccessful)
             }
             ScrollViewReader { proxy in
                 FittedScroll(maxHeight: Theme.Metric.pageMaxHeight) {
@@ -84,10 +77,26 @@ struct LogPage: View {
     }
 }
 
+/// 标题栏右侧：只看未成功、打开日志文件夹。
+struct LogFilterButtons: View {
+    @Binding var onlyUnsuccessful: Bool
+
+    var body: some View {
+        Button("只看未成功") { onlyUnsuccessful.toggle() }
+            .buttonStyle(ControlButtonStyle(selected: onlyUnsuccessful))
+            .accessibilityAddTraits(onlyUnsuccessful ? .isSelected : [])
+        Button { NSWorkspace.shared.open(Engine.logDir) } label: {
+            Icon.folder.view(size: Theme.Metric.buttonIcon)
+        }
+        .buttonStyle(ControlButtonStyle(kind: .square))
+        .help("打开日志文件夹")
+    }
+}
+
 /// 一条记录：品牌图标、时刻、名称，右侧是时长；未成功的右侧是小红点、“失败”或“超时”和时长，整行可点开。
 /// 容忍下来的失败右侧是次要色的“失败，已容忍”和时长，不带红点，也能点开。
 /// 时长一列上下同为次要色，红色只给小红点和那两个字。
-private struct LogRow: View {
+struct LogRow: View {
     let entry: LogEntry
     let label: String
     let open: Bool
@@ -107,18 +116,23 @@ private struct LogRow: View {
         HStack(spacing: Theme.Space.column) {
             SourceIconView(id: entry.source, size: Theme.Metric.logIcon)
                 .padding(.horizontal, Theme.Space.smallIconMargin)
-            Text(Format.clock(entry.time))
-                .font(Theme.Typeface.caption)
-                .foregroundStyle(Theme.Palette.dim)
-                .monospacedDigit()
-                .frame(width: Theme.Metric.logTimeColumn, alignment: .leading)
-            Text(label)
-                .font(Theme.Typeface.body)
-                .foregroundStyle(Theme.Palette.ink)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .help(label)
+            // 时刻和名称挨着，读起来是一行（“13:47  Homebrew”）：共用一条基线，按两段合起来的字判定上移。
+            let clock = Format.clock(entry.time)
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.column) {
+                Text(clock)
+                    .font(Theme.Typeface.caption)
+                    .foregroundStyle(Theme.Palette.dim)
+                    .monospacedDigit()
+                    .frame(width: Theme.Metric.logTimeColumn, alignment: .leading)
+                Text(label)
+                    .font(Theme.Typeface.body)
+                    .foregroundStyle(Theme.Palette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(label)
+            }
+            .inkCentered("\(clock) \(label)", face: Theme.Typeface.Face.body)
             outcome
                 .font(Theme.Typeface.caption)
                 .monospacedDigit()
@@ -129,20 +143,23 @@ private struct LogRow: View {
         .scrollStop()
     }
 
+    /// 右侧的字和时刻、名称分在两端，各自按笔画中线对着图标。
     @ViewBuilder private var outcome: some View {
-        let duration = Text(Format.duration(entry.duration)).foregroundStyle(Theme.Palette.dim)
+        let face = Theme.Typeface.Face.caption
+        let time = Format.duration(entry.duration)
+        let duration = Text(time).foregroundStyle(Theme.Palette.dim).inkCentered(time, face: face)
         if entry.isUnsuccessful {
             HStack(spacing: Theme.Space.column) {
                 HStack(spacing: Theme.Space.statusGap) {
                     BadDot()
-                    Text(entry.outcomeWord)
+                    Text(entry.outcomeWord).inkCentered(entry.outcomeWord, face: face)
                 }
                 .foregroundStyle(Theme.Palette.bad)
                 duration
             }
         } else if entry.tolerated {
             HStack(spacing: Theme.Space.column) {
-                Text(Board.toleratedWord).foregroundStyle(Theme.Palette.dim)
+                Text(Board.toleratedWord).foregroundStyle(Theme.Palette.dim).inkCentered(Board.toleratedWord, face: face)
                 duration
             }
         } else {

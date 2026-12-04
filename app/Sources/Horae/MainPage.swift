@@ -20,7 +20,7 @@ struct MainPage: View {
 
     private func page(_ board: Board) -> some View {
         VStack(spacing: 0) {
-            header(board)
+            MainHeader(board: board, perform: perform)
             switch board.content {
             case .table:
                 columns
@@ -44,20 +44,58 @@ struct MainPage: View {
         }
     }
 
-    private func header(_ board: Board) -> some View {
+    private func perform(_ action: Board.HeaderAction) {
+        switch action {
+        case .installGuide: NSWorkspace.shared.open(Engine.installGuideURL)
+        case .openRecipe: NSWorkspace.shared.open(Engine.recipeURL)
+        case .addSource: navigate(.sources(focus: nil))
+        case .openLoginItems: BackgroundTask.openSettings()
+        case .runAll: store.runAll()
+        case let .retry(ids, _): store.retry(ids)
+        }
+    }
+
+    /// 表头与行共用同一组列宽。
+    private var columns: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: Theme.Space.column) {
+                Text("来源")
+                    .padding(.leading, Theme.Metric.iconColumn + Theme.Space.column)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("上次").frame(width: Theme.Metric.lastColumn, alignment: .trailing)
+                Text("下次最早").frame(width: Theme.Metric.nextColumn, alignment: .trailing)
+            }
+            .font(Theme.Typeface.caption)
+            .foregroundStyle(Theme.Palette.dim)
+            .lineLimit(1)
+            .padding(.horizontal, Theme.Space.edge)
+            .padding(.bottom, Theme.Space.columnsBottom)
+            Hairline()
+        }
+    }
+}
+
+/// 主弹窗头部：标志、一句总述和一行补充，右边是当下能推进一步的按钮。按钮做什么由主弹窗给（perform）。
+struct MainHeader: View {
+    let board: Board
+    let perform: (Board.HeaderAction) -> Void
+
+    var body: some View {
         let verdict = board.verdict(at: board.now)
-        return HStack(spacing: Theme.Space.column) {
+        HStack(spacing: Theme.Space.column) {
             BrandTile()
             // 一轮开始或结束时总述交叉淡化；动画只挂在文字上，只换字，不带动高度。
             let running = board.running != nil
             VStack(alignment: .leading, spacing: Theme.Space.subline) {
+                // 读取中没有补充，标题与标志同一行，按笔画中线对着标志；有补充时标志对着两行整体，不挪。
                 Text(verdict.title)
                     .font(Theme.Typeface.title)
                     .foregroundStyle(Theme.Palette.ink)
                     .lineLimit(1)
+                    .inkCentered(verdict.title, face: Theme.Typeface.Face.title, active: verdict.subtitle.isEmpty)
                     .contentTransition(.opacity)
                     .animation(Theme.Motion.swapFade, value: running)
-                // 读取中没有补充，标题与标志居中对齐。动作没做成的原因常常一行放不下，补充最多折成两行。
+                // 动作没做成的原因常常一行放不下，补充最多折成两行。
                 if !verdict.subtitle.isEmpty {
                     Text(verdict.subtitle)
                         .font(Theme.Typeface.caption)
@@ -88,42 +126,12 @@ struct MainPage: View {
         .padding(.horizontal, Theme.Space.edge)
     }
 
-    private func perform(_ action: Board.HeaderAction) {
-        switch action {
-        case .installGuide: NSWorkspace.shared.open(Engine.installGuideURL)
-        case .openRecipe: NSWorkspace.shared.open(Engine.recipeURL)
-        case .addSource: navigate(.sources(focus: nil))
-        case .openLoginItems: BackgroundTask.openSettings()
-        case .runAll: store.runAll()
-        case let .retry(ids, _): store.retry(ids)
-        }
-    }
-
     /// 按钮置灰时说明在等什么。
     private func waitingHelp(_ action: Board.HeaderAction) -> String {
         switch action {
         case .runAll(enabled: false): "这一轮结束后再更新"
         case let .retry(ids, _) where ids.isEmpty: "已在排队"
         default: ""
-        }
-    }
-
-    /// 表头与行共用同一组列宽。
-    private var columns: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: Theme.Space.column) {
-                Text("来源")
-                    .padding(.leading, Theme.Metric.iconColumn + Theme.Space.column)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text("上次").frame(width: Theme.Metric.lastColumn, alignment: .trailing)
-                Text("下次最早").frame(width: Theme.Metric.nextColumn, alignment: .trailing)
-            }
-            .font(Theme.Typeface.caption)
-            .foregroundStyle(Theme.Palette.dim)
-            .lineLimit(1)
-            .padding(.horizontal, Theme.Space.edge)
-            .padding(.bottom, Theme.Space.columnsBottom)
-            Hairline()
         }
     }
 }
@@ -218,7 +226,7 @@ struct RunShift: Equatable {
 
 /// 一个来源一行。成功、尚未运行、停用的行右侧是两列时间；进行中、排队、未成功的行右侧是带图形的状态，
 /// 进行中和未成功多一行说明。悬停时两列时间的位置换成“更新”（未成功是“重试”，停用是“启用”）和“更多”。
-private struct SourceRow: View {
+struct SourceRow: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var flyouts: FlyoutModel
     let board: Board
@@ -237,19 +245,28 @@ private struct SourceRow: View {
     /// 上一次在这一行点更新、重试、启用、停用没做成的原因；再点一次时清掉。
     private var problem: String? { hasActions ? board.problem(.source(source.id)) : nil }
     private var twoLine: Bool { kind == .running || kind == .unsuccessful || problem != nil }
+    /// 两行的行里图标贴着第一行的顶，比第一行（13 号字的框）高：往上挪半个差值，中线对到第一行的中线上。
+    /// 差值是整点，挪的是整设备像素；用 offset 不改排版，行高仍是 44。单行的行本来就居中。
+    private var iconShift: CGFloat {
+        twoLine ? (Ink.boxHeight(of: Theme.Typeface.Face.body) - Theme.Metric.iconColumn) / 2 : 0
+    }
 
     var body: some View {
         // “更多”菜单开着时，这一行保持悬停的样子。
         let active = hovered || flyouts.isOpen(menuOwner)
         HStack(alignment: twoLine ? .top : .center, spacing: Theme.Space.column) {
             SourceIconView(id: source.id, active: source.enabled)
+                .offset(y: iconShift)
             VStack(alignment: .leading, spacing: Theme.Space.subline) {
-                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.column) {
+                // 第一行里名称与右侧的时间或状态分在两端，各自按笔画中线对着图标的中线（同行居中），不共用基线：
+                // 11 号字和 13 号字同一条基线时，笔画中线要低 0.7 点。
+                HStack(alignment: .center, spacing: Theme.Space.column) {
                     Text(source.label)
                         .font(Theme.Typeface.body)
                         .foregroundStyle(source.enabled ? Theme.Palette.ink : Theme.Palette.dim)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .inkCentered(source.label, face: Theme.Typeface.Face.body)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .help(source.label)
                         // 悬停才出现的按钮，读屏和键盘用不了：同样的几个操作挂在名称上，读屏的操作菜单里选得到。
@@ -320,7 +337,7 @@ private struct SourceRow: View {
             let elapsed = stopped == nil ? elapsed : Format.duration(source.lastDuration ?? "")
             HStack(spacing: Theme.Space.statusGap) {
                 RunningGlyph(stopped: stopped)
-                Text(elapsed)
+                Text(elapsed).inkCentered(elapsed, face: Theme.Typeface.Face.captionMedium)
             }
             .font(Theme.Typeface.captionMedium)
             .foregroundStyle(Theme.Palette.accent)
@@ -331,7 +348,7 @@ private struct SourceRow: View {
         case .queued:
             HStack(spacing: Theme.Space.statusGap) {
                 QueuedGlyph()
-                Text("排队中")
+                Text("排队中").inkCentered("排队中", face: Theme.Typeface.Face.caption)
             }
             .font(Theme.Typeface.caption)
             .foregroundStyle(Theme.Palette.dim)
@@ -339,7 +356,7 @@ private struct SourceRow: View {
         case .unsuccessful:
             HStack(spacing: Theme.Space.statusGap) {
                 BadDot()
-                Text(source.outcomeWord)
+                Text(source.outcomeWord).inkCentered(source.outcomeWord, face: Theme.Typeface.Face.caption)
             }
             .font(Theme.Typeface.caption)
             .foregroundStyle(Theme.Palette.bad)
@@ -351,10 +368,12 @@ private struct SourceRow: View {
 
     private var times: some View {
         let earliest = board.earliest(of: source)
+        let last = board.lastText(of: source), next = board.nextText(of: source)
+        // 两列时间挨着，共用一条基线，按两段合起来的字判定上移：各自判定时“明天 10:00”会比“13:00”高一个像素。
         return HStack(alignment: .firstTextBaseline, spacing: Theme.Space.column) {
-            Text(board.lastText(of: source))
+            Text(last)
                 .frame(width: Theme.Metric.lastColumn, alignment: .trailing)
-            Text(board.nextText(of: source))
+            Text(next)
                 // 到期了还没跑，用正文色提醒；暂停期间不算。
                 .foregroundStyle(earliest == .due ? Theme.Palette.ink : Theme.Palette.dim)
                 .frame(width: Theme.Metric.nextColumn, alignment: .trailing)
@@ -364,6 +383,7 @@ private struct SourceRow: View {
         .foregroundStyle(Theme.Palette.dim)
         .monospacedDigit()
         .lineLimit(1)
+        .inkCentered("\(last) \(next)", face: Theme.Typeface.Face.caption)
     }
 
     private func isShifted(_ earliest: Earliest) -> Bool {
@@ -512,7 +532,7 @@ private struct FailureText: View {
 // MARK: - 底栏
 
 /// 底栏：左边暂停自动更新（暂停后变成恢复，头部没在说暂停时旁边写明暂停到何时），右边日志与设置。
-private struct MainFooter: View {
+struct MainFooter: View {
     @EnvironmentObject var store: Store
     let board: Board
     let navigate: (Page) -> Void
@@ -523,17 +543,20 @@ private struct MainFooter: View {
             if board.content != .table {
                 EmptyView()
             } else if board.paused {
-                Button { store.resume() } label: {
-                    ToolbarLabel(icon: .play, text: "恢复自动更新", iconColor: Theme.Palette.accent)
-                }
-                .buttonStyle(ToolbarButtonStyle())
-                if let note = board.footerPauseNote {
-                    Text(note)
-                        .font(Theme.Typeface.caption)
-                        .foregroundStyle(Theme.Palette.dim)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                // “恢复自动更新”和暂停说明挨着，读起来是一句：共用一条基线（各自居中时说明高 0.5 点）。
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.footerGap) {
+                    Button { store.resume() } label: {
+                        ToolbarLabel(icon: .play, text: "恢复自动更新", iconColor: Theme.Palette.accent)
+                    }
+                    .buttonStyle(ToolbarButtonStyle())
+                    if let note = board.footerPauseNote {
+                        Text(note)
+                            .font(Theme.Typeface.caption)
+                            .foregroundStyle(Theme.Palette.dim)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
             } else {
                 FlyoutButton(owner: "pause", placement: .above, items: pauseItems) {

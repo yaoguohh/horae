@@ -6,7 +6,7 @@ import SwiftUI
 
 // MARK: - 按钮
 
-/// 灰色按钮：高 22、control 底，悬停或按下时叠一层 hover 底，和行、菜单项同一种反馈。
+/// 灰色按钮：占位高 22、control 底（框见 ControlShape），悬停或按下时叠一层 hover 底，和行、菜单项同一种反馈。
 /// selected 是打开着的切换（淡蓝底、蓝字）。
 struct ControlButtonStyle: ButtonStyle {
     enum Kind {
@@ -31,9 +31,10 @@ private struct ControlButton: View {
     let style: ControlButtonStyle
     @State private var hovered = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.displayScale) private var scale
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+        let shape = ControlShape(radius: Theme.Radius.control, scale: scale)
         configuration.label
             .font(style.kind == .pill ? Theme.Typeface.callout : Theme.Typeface.control)
             .monospacedDigit()
@@ -67,6 +68,24 @@ private struct ControlButton: View {
     }
 }
 
+/// 框住一行字的框：灰色按钮、下拉与只读值，底栏文字按钮和菜单项的悬停底。占位不变，和同一行的东西照旧对齐；
+/// trimmed 时画出来的框顶让出一个设备像素，框的中线下移半个像素（同行居中，设计文档第 11 节）。
+/// 字先按内容挪整设备像素，挪完还比框的中线低出四分之一个像素以上就让（菜单项按 Ink.trimsBox 算）。
+/// 灰色按钮和底栏文字按钮拿不到按钮里的字，字不挪，一律让：里面是 12 号汉字，笔画在 2x 屏上约 21 个设备像素，
+/// 22、26 高的框是 44、52 个，奇偶不同，笔画中线低约半个像素；1x 上字框居中时还要往下取整半个点。
+/// 只有图标的按钮不用它：图标本来就在框的中线上。
+struct ControlShape: Shape {
+    let radius: CGFloat
+    let scale: CGFloat
+    var trimmed = true
+
+    func path(in rect: CGRect) -> Path {
+        let pixel = trimmed ? 1 / scale : 0
+        let box = CGRect(x: rect.minX, y: rect.minY + pixel, width: rect.width, height: rect.height - pixel)
+        return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: box)
+    }
+}
+
 /// 会在几种文字之间换的标签（“添加”和“添加中”、各档周期）：按 among 里最宽的那种占位，换字时宽度不跳。
 struct SteadyText: View {
     let text: String
@@ -95,6 +114,9 @@ struct IconButtonStyle: ButtonStyle {
     var radius: CGFloat = Theme.Radius.row
     var idle: Color = Theme.Palette.dim
 
+    /// 次级页的返回：和灰色按钮一样高、一样的圆角，平时就是正文色。
+    static let back = IconButtonStyle(size: Theme.Metric.button, radius: Theme.Radius.control, idle: Theme.Palette.ink)
+
     func makeBody(configuration: Configuration) -> some View {
         IconButton(configuration: configuration, style: self)
     }
@@ -106,13 +128,26 @@ private struct IconButton: View {
     @State private var hovered = false
 
     var body: some View {
+        IconButtonLook(style: style, hovered: hovered, pressed: configuration.isPressed) { configuration.label }
+            .onHover { hovered = $0 }
+    }
+}
+
+/// 图标按钮画出来的样子；悬停、按下由按钮样式给。悬停底是整的圆角框：只有图标，图标在框的中线上，
+/// 不像框住字的框那样让出顶上一个像素（ControlShape）。
+struct IconButtonLook<Label: View>: View {
+    let style: IconButtonStyle
+    let hovered: Bool
+    var pressed = false
+    @ViewBuilder let label: Label
+
+    var body: some View {
         let shape = RoundedRectangle(cornerRadius: style.radius, style: .continuous)
-        configuration.label
+        label
             .foregroundStyle(hovered ? Theme.Palette.ink : style.idle)
             .frame(width: style.size, height: style.size)
-            .hoverBackground(hovered || configuration.isPressed, in: shape)
+            .hoverBackground(hovered || pressed, in: shape)
             .contentShape(shape)
-            .onHover { hovered = $0 }
     }
 }
 
@@ -128,17 +163,28 @@ private struct ToolbarButton: View {
     @State private var hovered = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
-        configuration.label
+        ToolbarButtonLook(lit: hovered || configuration.isPressed) { configuration.label }
+            .onHover { hovered = $0 }
+    }
+}
+
+/// 底栏文字按钮画出来的样子；lit 是悬停或按下，由按钮样式给。悬停底和灰色按钮同一种框（ControlShape）。
+struct ToolbarButtonLook<Label: View>: View {
+    let lit: Bool
+    @ViewBuilder let label: Label
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        let shape = ControlShape(radius: Theme.Radius.row, scale: scale)
+        label
             .font(Theme.Typeface.callout)
             .foregroundStyle(Theme.Palette.ink)
             .lineLimit(1)
             .padding(.leading, Theme.Space.toolbarLeading)
             .padding(.trailing, Theme.Space.toolbarTrailing)
             .frame(height: Theme.Metric.toolbarButton)
-            .hoverBackground(hovered || configuration.isPressed, in: shape)
+            .hoverBackground(lit, in: shape)
             .contentShape(shape)
-            .onHover { hovered = $0 }
     }
 }
 
@@ -254,6 +300,7 @@ struct PillLabel: View {
 struct FixedPill: View {
     let text: String
     var among: [String] = []
+    @Environment(\.displayScale) private var scale
 
     var body: some View {
         SteadyText(text, among: among, alignment: .leading)
@@ -265,7 +312,7 @@ struct FixedPill: View {
             // 箭头的位置空着，和同一列的下拉一样宽。
             .padding(.trailing, Theme.Space.pillGap + Theme.Metric.pillIcon + Theme.Space.pillTrailing)
             .frame(height: Theme.Metric.button)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Theme.Palette.control))
+            .background(ControlShape(radius: Theme.Radius.control, scale: scale).fill(Theme.Palette.control))
             .fixedSize()
     }
 }
@@ -347,13 +394,14 @@ struct SubpageHeader<Extra: View>: View {
         VStack(spacing: 0) {
             HStack(spacing: Theme.Space.column) {
                 Button(action: back) { Icon.chevronLeft.view(size: Theme.Metric.buttonIcon) }
-                    .buttonStyle(IconButtonStyle(size: Theme.Metric.button, radius: Theme.Radius.control, idle: Theme.Palette.ink))
+                    .buttonStyle(IconButtonStyle.back)
                     .padding(.horizontal, -Theme.Space.backOutset)
                     .help("返回")
                 Text(title)
                     .font(Theme.Typeface.title)
                     .foregroundStyle(Theme.Palette.ink)
                     .lineLimit(1)
+                    .inkCentered(title, face: Theme.Typeface.Face.title)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 extra
             }
@@ -697,28 +745,33 @@ private struct FlyoutMenu: View {
     }
 }
 
-private struct FlyoutRow: View {
+struct FlyoutRow: View {
     let item: FlyoutItem
     let checkable: Bool
     /// 选中后闪的那一下：nil 是没选中，按悬停；否则按它亮或不亮。
     let flash: Bool?
     let choose: () -> Void
     @State private var hovered = false
+    @Environment(\.displayScale) private var scale
 
     var body: some View {
+        let face = Theme.Typeface.Face.body
+        // 悬停底框住这一项的字：字按内容挪完还偏低半个像素左右时，框顶让出一个设备像素。
+        let shape = ControlShape(radius: Theme.Radius.row, scale: scale,
+                                 trimmed: Ink.trimsBox(for: item.title, face: face, scale: scale))
         Button(action: choose) {
             HStack(spacing: Theme.Space.menuCheckGap) {
                 if checkable {
                     Icon.check.view(size: Theme.Metric.menuCheck).opacity(item.checked == true ? 1 : 0)
                 }
-                Text(item.title).lineLimit(1)
+                Text(item.title).lineLimit(1).inkCentered(item.title, face: face)
             }
             .font(Theme.Typeface.body)
             .foregroundStyle(Theme.Palette.ink)
             .padding(.horizontal, Theme.Space.menuItemPadH)
             // 菜单宽度随最长的一项，各项铺满这个宽度，悬停底一样宽。
             .frame(maxWidth: .infinity, minHeight: Theme.Metric.menuItemHeight, alignment: .leading)
-            .rowBackground(flash ?? hovered)
+            .hoverBackground(flash ?? hovered, in: shape)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

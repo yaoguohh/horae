@@ -5,13 +5,15 @@ import SwiftUI
 // 来源表每行都画一次，按 key 缓存，避免每次重绘都读盘。
 @MainActor
 enum SourceIcon {
+    /// 图标所在的包：app 里是它自己；测试离屏画真实的来源行时换成仓库里的图标目录。
+    static var bundle = Bundle.main
     private static var cache: [String: NSImage] = [:]
 
     static func image(for id: String) -> NSImage? {
         let key = iconKey(for: id)
         if let hit = cache[key] { return hit }
-        guard let url = Bundle.main.url(forResource: key, withExtension: "png", subdirectory: "icons")
-            ?? Bundle.main.url(forResource: key, withExtension: "png"),
+        guard let url = bundle.url(forResource: key, withExtension: "png", subdirectory: "icons")
+            ?? bundle.url(forResource: key, withExtension: "png"),
             let image = NSImage(contentsOf: url)
         else { return nil }
         cache[key] = image

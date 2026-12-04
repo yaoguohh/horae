@@ -45,23 +45,36 @@ enum Theme {
     }
 
     /// 字号只有 13、12、11 三档。数字一律等宽（monospacedDigit），命令与输出用等宽字体。汉字一律用简体字形，见 nsFont。
+    /// 每一种先定 NSFont（Face），Font 由它生成：同行居中要按同一个字的字形算上移（Ink）。
     enum Typeface {
-        /// 来源名称、菜单项、设置项。
-        static let body = Font(nsFont(13))
-        /// 头部总述、次级页标题。
-        static let title = Font(nsFont(13, .semibold))
-        /// 灰色按钮。
-        static let control = Font(nsFont(12, .medium))
-        /// 底部工具栏的文字按钮、下拉里的值。
-        static let callout = Font(nsFont(12))
-        /// 表头、时间、说明。
-        static let caption = Font(nsFont(11))
-        /// 进行中那一行的已用时间。
-        static let captionMedium = Font(nsFont(11, .medium))
-        /// 次级页的分组标题。
-        static let section = Font(nsFont(11, .semibold))
-        /// 命令与输出。
-        static let mono = Font(nsFont(11, monospaced: true))
+        /// NSFont 建好后不再改，各线程读同一个没有问题；它没标 Sendable，静态常量要声明一下。
+        enum Face {
+            /// 来源名称、菜单项、设置项。
+            nonisolated(unsafe) static let body = nsFont(13)
+            /// 头部总述、次级页标题。
+            nonisolated(unsafe) static let title = nsFont(13, .semibold)
+            /// 灰色按钮。
+            nonisolated(unsafe) static let control = nsFont(12, .medium)
+            /// 底部工具栏的文字按钮、下拉里的值。
+            nonisolated(unsafe) static let callout = nsFont(12)
+            /// 表头、时间、说明。
+            nonisolated(unsafe) static let caption = nsFont(11)
+            /// 进行中那一行的已用时间。
+            nonisolated(unsafe) static let captionMedium = nsFont(11, .medium)
+            /// 次级页的分组标题。
+            nonisolated(unsafe) static let section = nsFont(11, .semibold)
+            /// 命令与输出。
+            nonisolated(unsafe) static let mono = nsFont(11, monospaced: true)
+        }
+
+        static let body = Font(Face.body)
+        static let title = Font(Face.title)
+        static let control = Font(Face.control)
+        static let callout = Font(Face.callout)
+        static let caption = Font(Face.caption)
+        static let captionMedium = Font(Face.captionMedium)
+        static let section = Font(Face.section)
+        static let mono = Font(Face.mono)
         /// 多行输出把 11 号字排成 15 的行高。
         static let monoLineSpacing: CGFloat = 2
 
@@ -219,7 +232,7 @@ enum Theme {
         static let glyph: CGFloat = 14
         static let badDot: CGFloat = 6
 
-        /// 灰色按钮、方形图标按钮与下拉高 22，底栏按钮高 26。
+        /// 灰色按钮、方形图标按钮与下拉占位高 22（画出来的框顶让出一个设备像素，见 ControlShape），底栏按钮高 26。
         static let button: CGFloat = 22
         static let toolbarButton: CGFloat = 26
         /// 图标：按钮里 14，底栏 15（左侧文字按钮与右侧日志、设置一样大），设置行 15，下拉 12，
