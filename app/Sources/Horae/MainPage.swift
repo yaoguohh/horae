@@ -49,7 +49,7 @@ struct MainPage: View {
         case .installGuide: NSWorkspace.shared.open(Engine.installGuideURL)
         case .openRecipe: NSWorkspace.shared.open(Engine.recipeURL)
         case .addSource: navigate(.sources(focus: nil))
-        case .openLoginItems: BackgroundTask.openSettings()
+        case .openLoginItems: store.openGuide(.background)
         case .runAll: store.runAll()
         case let .retry(ids, _): store.retry(ids)
         }

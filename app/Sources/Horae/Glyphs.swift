@@ -399,6 +399,8 @@ struct Spinning<Content: View>: View {
 enum Icon {
     case chevronRight, chevronLeft, chevronDown, updown, more, folder, external
     case pause, play, log, gear, stack, bell, power, check, plus
+    /// 系统设置引导：往上指向系统设置窗口，和关掉浮窗。
+    case arrowUp, close
 
     var geometry: GlyphGeometry {
         switch self {
@@ -486,6 +488,16 @@ enum Icon {
             GlyphGeometry {
                 $0.addLines([CGPoint(x: 8, y: 3), CGPoint(x: 8, y: 13)])
                 $0.addLines([CGPoint(x: 3, y: 8), CGPoint(x: 13, y: 8)])
+            }
+        case .arrowUp:
+            GlyphGeometry {
+                $0.addLines([CGPoint(x: 8, y: 13), CGPoint(x: 8, y: 3.5)])
+                $0.addLines([CGPoint(x: 3.5, y: 8), CGPoint(x: 8, y: 3.5), CGPoint(x: 12.5, y: 8)])
+            }
+        case .close:
+            GlyphGeometry {
+                $0.addLines([CGPoint(x: 4.5, y: 4.5), CGPoint(x: 11.5, y: 11.5)])
+                $0.addLines([CGPoint(x: 11.5, y: 4.5), CGPoint(x: 4.5, y: 11.5)])
             }
         }
     }

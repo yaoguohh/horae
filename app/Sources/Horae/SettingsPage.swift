@@ -22,12 +22,20 @@ struct SettingsPage: View {
                 .buttonStyle(RowButtonStyle())
                 // 管理来源是进下一页的入口，和下面的设置靠留白和行尾箭头分开，不画线。
                 .padding(.bottom, Theme.Space.sectionTop)
-                // 档位已经写在下拉里，说明写它管不到的：通知只由 app 发。
-                IconRow(icon: .bell, title: "通知", detail: "退出 Horae 后不再提醒") {
-                    FlyoutButton(owner: "notify", items: notifyItems) {
-                        PillLabel(text: notifyPolicy.label)
+                if notifyPolicy.blockedBySystem(systemOff: store.notificationsOff) {
+                    // 系统设置里关了通知，选哪一档都收不到：下拉换成去系统设置打开的按钮，带引导过去。
+                    IconRow(icon: .bell, title: "通知", detail: "系统设置里已关闭，收不到通知") {
+                        Button("打开系统设置") { store.openGuide(.notifications) }
+                            .buttonStyle(ControlButtonStyle())
                     }
-                    .buttonStyle(ControlButtonStyle(kind: .pill))
+                } else {
+                    // 档位已经写在下拉里，说明写它管不到的：通知只由 app 发。
+                    IconRow(icon: .bell, title: "通知", detail: "退出 Horae 后不再提醒") {
+                        FlyoutButton(owner: "notify", items: notifyItems) {
+                            PillLabel(text: notifyPolicy.label)
+                        }
+                        .buttonStyle(ControlButtonStyle(kind: .pill))
+                    }
                 }
                 // 通知只由 app 发，app 不在运行就收不到提醒：说明随通知设置写后果，由用户自己决定打开，不替用户打开。
                 IconRow(icon: .power, title: "登录时打开", detail: notifyPolicy.loginNote) {

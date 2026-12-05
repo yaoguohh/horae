@@ -40,6 +40,8 @@ enum Theme {
         static let switchOnKnob = Color(light: .hex(0xFFFFFF), dark: .hex(0x2A2A2D))
         /// 开关关着：faint 轨道配白色圆钮。
         static let switchOffKnob = Color(light: .hex(0xFFFFFF), dark: .hex(0xFFFFFF))
+        /// 系统设置引导里照着画的系统开关：用这台 Mac 的强调色，和系统设置里开着的开关一样。
+        static let systemAccent = Color(nsColor: .controlAccentColor)
         static let menuShadow = Color(light: .black(0.24), dark: .black(0.24))
         static let knobShadow = Color(light: .black(0.3), dark: .black(0.3))
     }
@@ -98,6 +100,9 @@ enum Theme {
         static let detail: CGFloat = 7
         /// 弹出菜单：菜单项的圆角加上菜单的内边距，内外两层圆角同心。
         static let menu: CGFloat = row + Space.menuPad
+        /// 系统设置引导的浮窗，和里面照着系统设置画的那一行：两层圆角同心。
+        static let guide: CGFloat = guideRow + Space.guidePad
+        static let guideRow: CGFloat = 8
 
         /// 来源品牌图标模仿 macOS 应用图标，圆角随尺寸等比：18 → 5。
         static func sourceIcon(_ size: CGFloat) -> CGFloat { size * 5 / 18 }
@@ -200,6 +205,13 @@ enum Theme {
         static let menuGapBelow: CGFloat = 2
         static let menuGapAbove: CGFloat = 6
         static let menuMargin: CGFloat = 4
+
+        /// 系统设置引导的浮窗：内边距、说明与下面那一行之间；照着系统设置画的那一行的内边距与图标、文字之间。
+        static let guidePad: CGFloat = 12
+        static let guideGap: CGFloat = 10
+        static let guideRowPadH: CGFloat = 10
+        static let guideRowPadV: CGFloat = 8
+        static let guideRowGap: CGFloat = 10
     }
 
     /// 尺寸。
@@ -253,6 +265,11 @@ enum Theme {
         static let menuItemHeight: CGFloat = 24
         static let menuCheck: CGFloat = 12
 
+        /// 系统设置引导里照着系统设置画的那一行：应用图标、开关与圆钮（macOS 27 系统设置里量的）。
+        static let guideAppIcon: CGFloat = 28
+        static let systemSwitchSize = CGSize(width: 34, height: 19)
+        static let systemKnob: CGFloat = 17
+
         /// 发丝线。
         static let hairline: CGFloat = 0.5
     }
@@ -285,6 +302,8 @@ enum Theme {
             static let markFrame = 0.15
             /// “拷贝输出”变成“已拷贝”后停留多久。
             static let copied = 1.5
+            /// 系统设置引导：开关打开后“已打开”停留多久再收起。
+            static let guideDone = 1.5
             /// 刚添加的来源在管理来源里标着多久。
             static let addedHold = 1.2
             /// 那一行的标记淡掉用多久。

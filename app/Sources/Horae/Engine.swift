@@ -172,10 +172,15 @@ enum Engine {
     /// 找不到引擎时“安装说明”打开的地方：README 的安装一节。
     static let installGuideURL = URL(string: "https://github.com/yaoguohh/horae/blob/main/README.zh-CN.md#%E5%AE%89%E8%A3%85")!
 
+    /// make install 装引擎的地方，也是 LaunchAgent 起的那个文件。
+    static var localBinary: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/bin/horae")
+    }
+
     // makeProcess 优先用 ~/.local/bin/horae；否则经 /usr/bin/env 走 PATH。
     private static func makeProcess(_ args: [String]) -> (process: Process, viaEnv: Bool) {
         let p = Process()
-        let local = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/bin/horae")
+        let local = localBinary
         if FileManager.default.isExecutableFile(atPath: local.path) {
             p.executableURL = local
             p.arguments = args

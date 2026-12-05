@@ -61,6 +61,8 @@ final class Store: ObservableObject {
     @Published private(set) var checkInterval = BackgroundTask.defaultCheckInterval
     /// 这台 Mac 从什么时候起一直醒着，判断自动检查有没有停要扣掉睡眠。
     @Published private(set) var wakefulness: Wakefulness
+    /// 系统设置里关了 Horae 的通知：启动时、弹窗打开时、引导里打开开关后查。
+    @Published private(set) var notificationsOff = false
 
     private var watcher: DirectoryWatcher?
     private var timer: Timer?
@@ -72,6 +74,9 @@ final class Store: ObservableObject {
     private let notifier = Notifier()
     /// 查后台任务的办法：真机上问 ServiceManagement 和 launchctl，渲染夹具里换成固定的结果。
     private let probeBackground: @Sendable () -> BackgroundProbe
+    /// 查系统设置里通知关没关：真机上问 UserNotifications，渲染夹具里换成固定的结果。
+    private let probeNotifications: @Sendable () async -> Bool
+    private let guide = SettingsGuide()
     private var sleepObservers: [NSObjectProtocol] = []
 
     /// app 起的一次 horae run；ids 为 nil 是“全部更新”。留住进程，结束时由 terminationHandler 回报。
@@ -83,8 +88,11 @@ final class Store: ObservableObject {
     /// app 起的“全部更新”还没结束。
     private var runAllPending: Bool { runs.values.contains { $0.ids == nil } }
 
-    init(probeBackground: @escaping @Sendable () -> BackgroundProbe = BackgroundTask.probe, launchedAt: Date = Date()) {
+    init(probeBackground: @escaping @Sendable () -> BackgroundProbe = BackgroundTask.probe,
+         probeNotifications: @escaping @Sendable () async -> Bool = Notifier.systemOff,
+         launchedAt: Date = Date()) {
         self.probeBackground = probeBackground
+        self.probeNotifications = probeNotifications
         wakefulness = Wakefulness(launchedAt: launchedAt)
         notifier.onTap = { [weak self] tap in self?.open(tap) }
         notifier.popoverShown = { [weak self] in self?.popoverShown ?? false }
@@ -104,6 +112,7 @@ final class Store: ObservableObject {
         reloadLog()
         locatePresets()
         refreshBackground()
+        refreshNotifications()
         startWatching()
         observeSleep()
         // tick 也随 state 目录的变化触发（运行时每半秒），后台任务只跟着这个计时器查，不随它一起频繁起 launchctl。
@@ -136,6 +145,36 @@ final class Store: ObservableObject {
             await MainActor.run {
                 if found.background != .unknown || self.background == .unknown { self.background = found.background }
                 self.checkInterval = found.checkInterval
+            }
+        }
+    }
+
+    private func refreshNotifications() {
+        let probe = probeNotifications
+        Task {
+            let off = await probe()
+            if off != notificationsOff { notificationsOff = off }
+        }
+    }
+
+    /// 打开系统设置引导：收起弹窗，打开系统设置里那一页并贴上浮窗；开关打开后重查这一项。
+    func openGuide(_ target: GuideTarget) {
+        let copy = GuideCopy(target, osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                             policy: NotifyPolicy.current, checkInterval: checkInterval)
+        let isDone: @Sendable () async -> Bool
+        switch target {
+        case .notifications:
+            let probe = probeNotifications
+            isDone = { await !probe() }
+        case .background:
+            let probe = probeBackground
+            isDone = { probe().background != .disabled }
+        }
+        popoverShown = false
+        guide.open(target, copy: copy, isDone: isDone) { [weak self] in
+            switch target {
+            case .notifications: self?.refreshNotifications()
+            case .background: self?.refreshBackground()
             }
         }
     }
@@ -193,13 +232,14 @@ final class Store: ObservableObject {
     }
 
     // popoverOpened：弹窗每次打开时重读状态、配方与日志(用户可能手改了 recipes.toml)，
-    // 再查一遍预设要的命令(期间可能装了新工具)和后台任务(可能刚在系统设置里改过)。
+    // 再查一遍预设要的命令(期间可能装了新工具)、后台任务和通知授权(可能刚在系统设置里改过)。
     func popoverOpened() {
         refreshStatus()
         reloadSteps()
         reloadLog()
         locatePresets()
         refreshBackground()
+        refreshNotifications()
     }
 
     /// 点了通知：打开弹窗；点的是“查看日志”时先换到日志页，展开那一轮里那个来源的记录。

@@ -295,7 +295,7 @@ struct Board {
     /// 头部右边的按钮：总给当下能推进一步的那个动作。
     enum HeaderAction: Equatable {
         case installGuide, openRecipe, addSource
-        /// 后台任务在系统设置里被关掉了：打开登录项那一页。
+        /// 后台任务在系统设置里被关掉了：打开登录项那一页，贴上引导（SettingsGuide）。
         case openLoginItems
         /// 运行中或 app 起的上一轮还没结束时置灰。
         case runAll(enabled: Bool)

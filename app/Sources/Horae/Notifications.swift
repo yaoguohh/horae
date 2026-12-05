@@ -36,6 +36,9 @@ enum NotifyPolicy: String, CaseIterable, Identifiable {
     }
 
     static var current: NotifyPolicy { stored(UserDefaults.standard.string(forKey: key)) }
+
+    /// 系统设置里关了 Horae 的通知（systemOff），而这一档要发：设置页的通知一行改成去系统设置打开。选了“从不”就不提。
+    func blockedBySystem(systemOff: Bool) -> Bool { systemOff && self != .never }
 }
 
 /// 一轮结束后发的系统通知：标题与弹窗头部同一套说法，正文每项一行。
@@ -131,6 +134,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let cat = UNNotificationCategory(identifier: NoticeTap.category, actions: [openLog], intentIdentifiers: [])
         center.setNotificationCategories([cat])
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    /// 系统设置里关了 Horae 的通知：拒绝过授权框，或之后关掉了“允许通知”。还没问过（notDetermined）不算，启动时会问。
+    nonisolated static func systemOff() async -> Bool {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
     }
 
     func post(_ notice: RunNotice) {

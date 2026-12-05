@@ -21,7 +21,7 @@ enum LoginItem {
 }
 
 // BackgroundTask：引擎的 LaunchAgent（make install 装到 ~/Library/LaunchAgents，每 5 分钟起一次 horae run）。
-// 它是 app 之外单独装的旧式 plist，只能查不能注册：被关掉时由用户在系统设置里打开，没加载时按安装说明重装。
+// 它是 app 之外单独装的旧式 plist，只能查不能注册：被关掉时由用户在系统设置里打开（SettingsGuide 带过去），没加载时按安装说明重装。
 enum BackgroundTask {
     /// 与 deploy/com.user.horae.plist、Makefile 一致。
     static let label = "com.user.horae"
@@ -70,7 +70,4 @@ enum BackgroundTask {
         default: return nil
         }
     }
-
-    /// 打开系统设置的登录项那一页（“允许在后台”在里面）。
-    static func openSettings() { SMAppService.openSystemSettingsLoginItems() }
 }
