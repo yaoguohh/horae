@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// 16 × 16 格坐标里的一组笔画与实心点。标志、菜单栏图标、行内状态图形和控件图标都用这一种描述，
-/// 出自同一套几何：默认 1.5 线宽、圆头圆角，随绘制尺寸等比缩放。cutout 是从笔画里挖掉的区域，实心点不受影响。
+/// 出自同一套几何：默认 1.5 线宽、圆头圆角，随绘制尺寸等比缩放。
 struct GlyphGeometry {
     struct Stroke {
         var path = Path()
@@ -14,21 +14,12 @@ struct GlyphGeometry {
 
     var strokes: [Stroke] = []
     var fill = Path()
-    var cutout = Path()
 
     static let grid: CGFloat = 16
 
-    init(strokes: [Stroke] = [], fill: Path = Path(), cutout: Path = Path()) {
+    init(strokes: [Stroke] = [], fill: Path = Path()) {
         self.strokes = strokes
         self.fill = fill
-        self.cutout = cutout
-    }
-
-    /// 笔画能画的区域：整个 16 格减去 cutout（奇偶规则填充）。
-    var strokeArea: Path {
-        var area = Path(CGRect(x: 0, y: 0, width: Self.grid, height: Self.grid))
-        area.addPath(cutout)
-        return area
     }
 
     /// 一条默认线宽的笔画。
@@ -57,15 +48,12 @@ struct GlyphView: View {
         let scale = size / GlyphGeometry.grid
         let transform = CGAffineTransform(scaleX: scale, y: scale)
         ZStack {
-            ZStack {
-                ForEach(geometry.strokes.indices, id: \.self) { i in
-                    let s = geometry.strokes[i]
-                    s.path.applying(transform).stroke(style: StrokeStyle(
-                        lineWidth: s.width * scale, lineCap: s.cap, lineJoin: .round, dash: s.dash.map { $0 * scale }
-                    ))
-                }
+            ForEach(geometry.strokes.indices, id: \.self) { i in
+                let s = geometry.strokes[i]
+                s.path.applying(transform).stroke(style: StrokeStyle(
+                    lineWidth: s.width * scale, lineCap: s.cap, lineJoin: .round, dash: s.dash.map { $0 * scale }
+                ))
             }
-            .mask { geometry.strokeArea.applying(transform).fill(style: FillStyle(eoFill: true)) }
             geometry.fill.applying(transform).fill()
         }
         .frame(width: size, height: size)
@@ -124,17 +112,22 @@ enum MarkFrame: Equatable {
     }
 }
 
-/// 两根立柱加一道横梁。菜单栏里有四种状态，只靠形状区分：空闲是完整的 H；运行时横梁变成一串移动的点；
-/// 需要处理时 H 的右上角挖掉一圈、放一个实心点；已暂停只剩两根立柱。弹窗里的标志固定用空闲态，不随状态变。
+/// 两根立柱加一道横梁。菜单栏里有四种状态，只靠形状区分，看点在哪儿：空闲时右柱的上端断开成一个点；
+/// 运行时横梁变成一串移动的点；需要处理时右柱的下端断开成一个点；已暂停只剩两根立柱。所有点的直径都等于线宽。
+/// 弹窗头部的标志和 app 图标是不带点的 H（letter），不随状态变。
 enum HMark {
     /// 立柱中心离中线的距离，16 格单位。
     static let half: CGFloat = 3.5
     /// 横梁上相邻两点的间隔。
     static let barStep: CGFloat = 3.5
-    /// “需要处理”的实心点：中心与半径；它外面挖掉一圈，半径 badgeCutout，和 H 之间留出空隙。
-    static let badgeCenter = CGPoint(x: 12.6, y: 3.4)
-    static let badgeRadius: CGFloat = 2.5
-    static let badgeCutout: CGFloat = 3.6
+    /// 右柱断开成的点，中心的纵坐标：空闲在上端，需要处理在下端，和立柱的两端齐平；运行与已暂停没有。
+    static func stemDotY(_ state: OverallState) -> CGFloat? {
+        switch state {
+        case .idle: 3
+        case .attention: 13
+        case .running, .paused: nil
+        }
+    }
 
     /// 横梁上的点：从左柱起每隔 barStep 一个，到右柱为止；phase 从 0 到 1 时整串点向右走一格。返回各点中心的横坐标。
     static func barDots(phase: Double, left: CGFloat, right: CGFloat) -> [CGFloat] {
@@ -147,29 +140,38 @@ enum HMark {
         return xs
     }
 
-    /// pixels 是每格多少个设备像素（菜单栏图按这一次绘制的倍率给）：立柱往外吸到整像素（stemHalfSpan），
-    /// 实心点挪到外框落在像素边上（snap）。nil 时按原几何画，用在弹窗里的标志。
+    /// 菜单栏标志的一帧。pixels 是每格多少个设备像素（菜单栏图按这一次绘制的倍率给）：立柱往外吸到整像素
+    /// （stemHalfSpan），实心点挪到外框落在像素边上（snap）。nil 时按原几何画。
     static func geometry(_ frame: MarkFrame, weight: CGFloat = 2, pixels: CGFloat? = nil) -> GlyphGeometry {
+        // 右柱断开的点只在终态里有；转场帧右柱是完整的，跑完、恢复时在最后一帧断开，暂停时第一帧就接上。
+        var dotY: CGFloat?
+        if case let .still(state) = frame { dotY = stemDotY(state) }
+        return shape(frame, stemDotY: dotY, weight: weight, pixels: pixels)
+    }
+
+    /// 不带点的完整 H：弹窗头部的标志用它，app 图标照它画。
+    static func letter(weight: CGFloat) -> GlyphGeometry {
+        shape(.still(.idle), stemDotY: nil, weight: weight, pixels: nil)
+    }
+
+    /// 立柱、这一帧的横梁；运行时加上横梁上的点，stemDotY 给了时右柱让出那一端、断开成一个点。
+    private static func shape(_ frame: MarkFrame, stemDotY: CGFloat?, weight: CGFloat, pixels: CGFloat?) -> GlyphGeometry {
         let (left, right) = stems(weight: weight, pixels: pixels)
+        // 点的中心和右柱剩下那段的端头隔 barStep，和横梁上相邻两点一样。
+        var top: CGFloat = 3, bottom: CGFloat = 13
+        if let y = stemDotY {
+            if y < 8 { top = y + barStep } else { bottom = y - barStep }
+        }
         var p = Path()
         p.addLines([CGPoint(x: left, y: 3), CGPoint(x: left, y: 13)])
-        p.addLines([CGPoint(x: right, y: 3), CGPoint(x: right, y: 13)])
+        p.addLines([CGPoint(x: right, y: top), CGPoint(x: right, y: bottom)])
         for segment in bar(frame, weight: weight, pixels: pixels) {
             p.addLines([CGPoint(x: segment.lowerBound, y: 8), CGPoint(x: segment.upperBound, y: 8)])
         }
-        var fill = Path(), cutout = Path()
-        switch frame {
-        case .running, .still(.running):
-            // 点的直径等于线宽。
-            fill = GlyphGeometry.dots(dotCenters(frame.phase, weight: weight, pixels: pixels), radius: weight / 2)
-        case .still(.attention):
-            let c = snap(badgeCenter, radius: badgeRadius, pixels: pixels)
-            fill = GlyphGeometry.dots([c], radius: badgeRadius)
-            cutout = GlyphGeometry.dots([c], radius: badgeCutout)
-        case .still, .bridging, .parting, .joining:
-            break
-        }
-        return GlyphGeometry(strokes: [.init(path: p, width: weight)], fill: fill, cutout: cutout)
+        // 点的直径等于线宽；右柱的点和立柱同一条中线，立柱吸到整像素后它也落在像素边上。
+        var dots = frame.state == .running ? dotCenters(frame.phase, weight: weight, pixels: pixels) : []
+        if let y = stemDotY { dots.append(snap(CGPoint(x: right, y: y), radius: weight / 2, pixels: pixels)) }
+        return GlyphGeometry(strokes: [.init(path: p, width: weight)], fill: GlyphGeometry.dots(dots, radius: weight / 2))
     }
 
     /// 横梁在这一帧的几段：中心线的横向范围，圆头再向两端各伸出半个线宽。
@@ -238,9 +240,6 @@ enum HMark {
             ctx.setStrokeColor(NSColor.black.cgColor)
             ctx.setFillColor(NSColor.black.cgColor)
             ctx.setLineJoin(.round)
-            ctx.saveGState()
-            ctx.addPath(geometry.strokeArea.cgPath)
-            ctx.clip(using: .evenOdd)
             for s in geometry.strokes {
                 ctx.setLineWidth(s.width)
                 ctx.setLineCap(s.cap)
@@ -248,7 +247,6 @@ enum HMark {
                 ctx.addPath(s.path.cgPath)
                 ctx.strokePath()
             }
-            ctx.restoreGState()
             ctx.addPath(geometry.fill.cgPath)
             ctx.fillPath()
             return true
@@ -270,14 +268,14 @@ extension OverallState {
     }
 }
 
-/// 弹窗头部的标志：淡蓝底上的蓝色 H，任何状态下都不变。
+/// 弹窗头部的标志：淡蓝底上的蓝色 H，不带点，任何状态下都不变。
 struct BrandTile: View {
     var body: some View {
         RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous)
             .fill(Theme.Palette.accentTint)
             .frame(width: Theme.Metric.tile, height: Theme.Metric.tile)
             .overlay {
-                GlyphView(geometry: HMark.geometry(.still(.idle), weight: Theme.Metric.tileMarkWeight), size: Theme.Metric.tileMark)
+                GlyphView(geometry: HMark.letter(weight: Theme.Metric.tileMarkWeight), size: Theme.Metric.tileMark)
                     .foregroundStyle(Theme.Palette.accent)
             }
             .accessibilityHidden(true)

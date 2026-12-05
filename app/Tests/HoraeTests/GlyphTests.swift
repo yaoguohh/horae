@@ -12,30 +12,36 @@ struct MenuBarMarkTests {
         #expect(abs(left - left.rounded()) < 1e-9 && abs(right - right.rounded()) < 1e-9)
     }
 
-    // 画进 1x 的 16 × 16 位图：立柱那两列是实的，两边各一列是空的，没有半透明的虚边。
+    // 画进 1x 的 16 × 16 位图：立柱那两列是实的，两边各一列是空的，没有半透明的虚边（取下半段，右柱上端断开了）。
     @MainActor @Test func oneXStemsAreCrisp() throws {
-        let rep = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 16, bitsPerSample: 8, samplesPerPixel: 4,
-            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ))
-        rep.size = NSSize(width: 16, height: 16)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        HMark.menuBarImage(.still(.idle)).draw(in: NSRect(x: 0, y: 0, width: 16, height: 16))
-        NSGraphicsContext.restoreGraphicsState()
-        let alpha = { (x: Int) in rep.colorAt(x: x, y: 5)?.alphaComponent ?? -1 }
-        #expect([alpha(3), alpha(4), alpha(11), alpha(12)] == [1, 1, 1, 1])
-        #expect([alpha(2), alpha(5), alpha(10), alpha(13)] == [0, 0, 0, 0])
+        let alpha = try oneX(.still(.idle))
+        #expect([alpha(3, 11), alpha(4, 11), alpha(11, 11), alpha(12, 11)] == [1, 1, 1, 1])
+        #expect([alpha(2, 11), alpha(5, 11), alpha(10, 11), alpha(13, 11)] == [0, 0, 0, 0])
     }
 }
 
-struct AttentionMarkTests {
-    // 实心点按设备像素吸附：外接方框落在像素边上。1x、2x 下都是中心 (12.5, 3.5)、半径 2.5。
-    @Test func dotsSnapToWholePixels() {
-        for pixels: CGFloat in [1, 2] {
-            #expect(HMark.snap(CGPoint(x: 12.6, y: 3.4), radius: 2.5, pixels: pixels) == CGPoint(x: 12.5, y: 3.5))
-        }
-        #expect(HMark.snap(CGPoint(x: 12.6, y: 3.4), radius: 2.5, pixels: nil) == CGPoint(x: 12.6, y: 3.4))
+/// 把菜单栏标志的一帧画进 1x 的 16 × 16 位图，返回按像素取不透明度的函数（y 从上往下数）。
+@MainActor
+private func oneX(_ frame: MarkFrame) throws -> (Int, Int) -> CGFloat {
+    let rep = try #require(NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 16, bitsPerSample: 8, samplesPerPixel: 4,
+        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+    ))
+    rep.size = NSSize(width: 16, height: 16)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    HMark.menuBarImage(frame).draw(in: NSRect(x: 0, y: 0, width: 16, height: 16))
+    NSGraphicsContext.restoreGraphicsState()
+    return { x, y in rep.colorAt(x: x, y: y)?.alphaComponent ?? -1 }
+}
+
+struct StemDotTests {
+    // 右柱断开成的点和横梁上的点一样大，和右柱同一条中线、和立柱端头齐平；1x 下跟着立柱吸到整像素。
+    @Test func stemDotMatchesTheBarDots() {
+        #expect(HMark.geometry(.still(.idle)).fill.boundingRect == CGRect(x: 10.5, y: 2, width: 2, height: 2))
+        #expect(HMark.geometry(.still(.attention)).fill.boundingRect == CGRect(x: 10.5, y: 12, width: 2, height: 2))
+        #expect(HMark.geometry(.still(.idle), pixels: 1).fill.boundingRect == CGRect(x: 11, y: 2, width: 2, height: 2))
+        #expect(HMark.geometry(.still(.attention), pixels: 2).fill.boundingRect == CGRect(x: 10.5, y: 12, width: 2, height: 2))
         // 运行态的点在走，每一帧都吸附：所有点的外框边落在整像素上。
         for step in 0..<10 {
             let dots = HMark.geometry(.running(phase: Double(step) / 10), pixels: 1).fill.boundingRect
@@ -45,21 +51,33 @@ struct AttentionMarkTests {
         }
     }
 
-    // “需要处理”是完整的 H，右上角挖掉一圈放一个实心点：和空闲差的是一整块轮廓，不再只是一道 1.5pt 的缺口。
-    @MainActor @Test func oneXBadgeIsCutOutOfTheH() throws {
-        let rep = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 16, bitsPerSample: 8, samplesPerPixel: 4,
-            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ))
-        rep.size = NSSize(width: 16, height: 16)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        HMark.menuBarImage(.still(.attention)).draw(in: NSRect(x: 0, y: 0, width: 16, height: 16))
-        NSGraphicsContext.restoreGraphicsState()
-        let alpha = { (x: Int, y: Int) in rep.colorAt(x: x, y: y)?.alphaComponent ?? -1 }
-        // 点的中心、右柱下半段、左柱都是实的；点和右柱之间那一圈是空的（挖空的圆边上允许一点抗锯齿）。
-        #expect([alpha(12, 3), alpha(12, 11), alpha(4, 5)] == [1, 1, 1])
-        #expect([alpha(11, 6), alpha(12, 6)].allSatisfy { $0 < 0.1 })
+    // 空闲：右柱上端断开成点，点和柱之间空一行；右柱下半段和左柱是完整的。
+    @MainActor @Test func idleBreaksTheTopOfTheRightStem() throws {
+        let alpha = try oneX(.still(.idle))
+        #expect([alpha(11, 2), alpha(12, 3)].allSatisfy { $0 > 0.5 })
+        #expect([alpha(11, 4), alpha(12, 4)] == [0, 0])
+        #expect([alpha(12, 12), alpha(4, 3)] == [1, 1])
+    }
+
+    // 需要处理：右柱下端断开成点，和空闲上下对称；右柱上半段是完整的。
+    @MainActor @Test func attentionBreaksTheBottomOfTheRightStem() throws {
+        let alpha = try oneX(.still(.attention))
+        #expect([alpha(11, 13), alpha(12, 12)].allSatisfy { $0 > 0.5 })
+        #expect([alpha(11, 11), alpha(12, 11)] == [0, 0])
+        #expect([alpha(12, 3), alpha(4, 12)] == [1, 1])
+    }
+
+    // 运行、已暂停、转场帧都不断开右柱；弹窗头部的标志是不带点的完整 H。
+    @Test func onlyIdleAndAttentionBreakTheStem() {
+        let whole = CGRect(x: 4.5, y: 3, width: 7, height: 10)
+        for frame: MarkFrame in [.still(.paused), .bridging(phase: 0, step: 2), .parting(step: 1), .joining(step: 2)] {
+            #expect(HMark.geometry(frame).fill.isEmpty)
+            #expect(HMark.geometry(frame).strokes.map(\.path.boundingRect) == [whole])
+        }
+        let letter = HMark.letter(weight: 2)
+        #expect(letter.fill.isEmpty)
+        #expect(letter.strokes.map(\.path.boundingRect) == [whole])
+        #expect(HMark.bar(.still(.idle)) == [4.5...11.5])
     }
 }
 

@@ -1,6 +1,6 @@
 // make-app-icon.swift: 生成 app/AppIcon.icns。用法：swift scripts/make-app-icon.swift app/AppIcon.icns
 //
-// 图标是弹窗头部标志的放大版：淡蓝底上的蓝色 H。H 的几何与线宽照 app 里的 HMark.geometry(.idle)
+// 图标是弹窗头部标志的放大版：淡蓝底上的蓝色 H。H 的几何与线宽照 app 里的 HMark.letter（不带点的 H）
 // 和 Theme.Metric.tile / tileMark / tileMarkWeight（16 格坐标，立柱在 x = 4.5 与 11.5、y 从 3 到 13，
 // 横梁在 y = 8，线宽 2.2，标志占底块的 12/18）；颜色取浅色外观的 accent 与 accentTint。
 // 底块按 macOS 图标网格放：1024 画布里 824 见方、圆角 185 的连续圆角矩形，下方一层柔和投影。
