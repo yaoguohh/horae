@@ -42,7 +42,7 @@ final class MarkClock: ObservableObject {
     @Published private(set) var frame: MarkFrame = .still(.idle)
     /// 要显示的状态；nil 是还没显示过，第一次直接画，不播转场。
     private var target: OverallState?
-    /// 还没画的转场帧，计时器每 markFrame 取一帧。
+    /// 还没画的帧：转场帧加最后的终态，计时器每 markFrame 取一帧，取完才停。
     private var pending: [MarkFrame] = []
     private var reduceMotion: Bool
     private var timer: Timer?
@@ -60,8 +60,9 @@ final class MarkClock: ObservableObject {
         guard state != target else { return }
         let from = target
         target = state
-        pending = from.map { MarkFrame.transition(from: $0, to: state, phase: frame.phase, reduceMotion: reduceMotion) } ?? []
-        // 有转场时先停在原样（跑完时点停在原位），下一帧再开始变。
+        let transition = from.map { MarkFrame.transition(from: $0, to: state, phase: frame.phase, reduceMotion: reduceMotion) } ?? []
+        // 有转场时先停在原样（跑完时点停在原位），下一帧再开始变，最后一帧画终态。
+        pending = transition.isEmpty ? [] : transition + [resting(state)]
         if pending.isEmpty { frame = resting(state) }
         schedule()
     }

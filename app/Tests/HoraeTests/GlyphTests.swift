@@ -195,4 +195,17 @@ struct MarkTransitionTests {
         clock.show(.idle)
         #expect(clock.frame == .still(.paused))
     }
+
+    // 转场播完要停在终态上：跑完、恢复后右柱上端断开成点，暂停后只剩两根立柱，不能停在最后一帧转场。
+    @MainActor @Test(arguments: [(OverallState.running, OverallState.idle), (.idle, .paused), (.paused, .idle)])
+    func clockSettlesOnTheEndState(from: OverallState, to: OverallState) async throws {
+        let clock = MarkClock(reduceMotion: false)
+        clock.show(from)
+        clock.show(to)
+        let deadline = Date().addingTimeInterval(2)
+        while clock.frame != .still(to), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(clock.frame == .still(to))
+    }
 }
